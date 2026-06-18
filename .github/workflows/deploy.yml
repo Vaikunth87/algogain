@@ -1,0 +1,39 @@
+name: Deploy to GCP
+
+on:
+  push:
+    branches: [master]
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up SSH
+        run: |
+          mkdir -p ~/.ssh
+          echo "${{ secrets.GCP_SSH_KEY }}" > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+          ssh-keyscan -H 34.56.134.92 >> ~/.ssh/known_hosts
+
+      - name: Sync files to GCP
+        run: |
+          rsync -az --delete \
+            --exclude='.git' \
+            --exclude='.env' \
+            --exclude='*.tar.gz' \
+            --exclude='__pycache__' \
+            --exclude='node_modules' \
+            --exclude='graphify-out' \
+            --exclude='.claude' \
+            -e "ssh -i ~/.ssh/deploy_key -o StrictHostKeyChecking=no" \
+            ./ prashanthvijayakumar@34.56.134.92:/home/prashanthvijayakumar/algogain/
+
+      - name: Restart services
+        run: |
+          ssh -i ~/.ssh/deploy_key -o StrictHostKeyChecking=no \
+            prashanthvijayakumar@34.56.134.92 \
+            "cd /home/prashanthvijayakumar/algogain && docker compose up --build -d"

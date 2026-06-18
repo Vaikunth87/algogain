@@ -1,0 +1,515 @@
+"""Backtest runner - executes strategy backtests using Backtrader."""
+
+import logging
+from datetime import datetime
+from decimal import Decimal
+
+import backtrader as bt
+import pandas as pd
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine, async_sessionmaker
+
+from app.config import get_settings
+
+settings = get_settings()
+logger = logging.getLogger(__name__)
+
+
+# ---------------------------------------------------------------------------
+# Backtrader Strategy Adapters
+# ---------------------------------------------------------------------------
+
+class BTDCAStrategy(bt.Strategy):
+    """DCA: buy/sell fixed amount every N bars."""
+
+    params = (
+        ("order_amount", 0.001),
+        ("interval_bars", 60),  # in terms of data bars
+        ("side", "buy"),
+    )
+
+    def __init__(self):
+        self.bar_count = 0
+        self.trade_log = []
+
+    def next(self):
+        self.bar_count += 1
+        if self.bar_count % self.p.interval_bars != 0:
+            return
+
+        price = self.data.close[0]
+        size = self.p.order_amount
+
+        if self.p.side == "buy":
+            self.buy(size=size)
+        else:
+            self.sell(size=size)
+
+    def notify_trade(self, trade):
+        if trade.isclosed:
+            self.trade_log.append({
+                "pnl": trade.pnl,
+                "pnlcomm": trade.pnlcomm,
+                "baropen": trade.baropen,
+                "barclose": trade.barclose,
+            })
+
+    def notify_order(self, order):
+        if order.status in [order.Completed]:
+            self.trade_log.append({
+                "side": "buy" if order.isbuy() else "sell",
+                "price": order.executed.price,
+                "size": order.executed.size,
+                "cost": order.executed.value,
+                "commission": order.executed.comm,
+                "datetime": self.data.datetime.datetime(0).isoformat(),
+            })
+
+
+class BTGridStrategy(bt.Strategy):
+    """Grid: simulates grid trading by buying below mid and selling above."""
+
+    params = (
+        ("upper_price", 0),
+        ("lower_price", 0),
+        ("grid_levels", 10),
+        ("order_amount", 0.01),
+    )
+
+    def __init__(self):
+        self.grid_prices = []
+        self.trade_log = []
+        self.initialized = False
+
+    def next(self):
+        if not self.initialized:
+            close = self.data.close[0]
+            upper = self.p.upper_price if self.p.upper_price > 0 else close * 1.05
+            lower = self.p.lower_price if self.p.lower_price > 0 else close * 0.95
+            step = (upper - lower) / (self.p.grid_levels - 1)
+            self.grid_prices = [lower + i * step for i in range(self.p.grid_levels)]
+            self.mid = (upper + lower) / 2
+            self.initialized = True
+
+        price = self.data.close[0]
+
+        # Simple grid logic: buy at grid levels below mid, sell above
+        for gp in self.grid_prices:
+            if gp < self.mid and abs(price - gp) / gp < 0.002:
+                self.buy(size=self.p.order_amount)
+                break
+            elif gp > self.mid and abs(price - gp) / gp < 0.002:
+                if self.position.size > 0:
+                    self.sell(size=min(self.p.order_amount, self.position.size))
+                    break
+
+    def notify_order(self, order):
+        if order.status in [order.Completed]:
+            self.trade_log.append({
+                "side": "buy" if order.isbuy() else "sell",
+                "price": order.executed.price,
+                "size": order.executed.size,
+                "cost": order.executed.value,
+                "commission": order.executed.comm,
+                "datetime": self.data.datetime.datetime(0).isoformat(),
+            })
+
+
+class BTMarketMakingStrategy(bt.Strategy):
+    """Market Making: simulates bid/ask around close price."""
+
+    params = (
+        ("bid_spread", 0.01),
+        ("ask_spread", 0.01),
+        ("order_amount", 0.01),
+        ("order_refresh_bars", 5),
+    )
+
+    def __init__(self):
+        self.bar_count = 0
+        self.trade_log = []
+
+    def next(self):
+        self.bar_count += 1
+        if self.bar_count % self.p.order_refresh_bars != 0:
+            return
+
+        close = self.data.close[0]
+        bid_price = close * (1 - self.p.bid_spread)
+        ask_price = close * (1 + self.p.ask_spread)
+
+        # Buy at bid
+        self.buy(size=self.p.order_amount, price=bid_price, exectype=bt.Order.Limit)
+
+        # Sell at ask if we have position
+        if self.position.size > 0:
+            sell_size = min(self.p.order_amount, self.position.size)
+            self.sell(size=sell_size, price=ask_price, exectype=bt.Order.Limit)
+
+    def notify_order(self, order):
+        if order.status in [order.Completed]:
+            self.trade_log.append({
+                "side": "buy" if order.isbuy() else "sell",
+                "price": order.executed.price,
+                "size": order.executed.size,
+                "cost": order.executed.value,
+                "commission": order.executed.comm,
+                "datetime": self.data.datetime.datetime(0).isoformat(),
+            })
+
+
+class BTSupertrendData(bt.feeds.PandasData):
+    """PandasData feed extended with a precomputed supertrend direction column."""
+    lines = ("supertrend_dir",)
+    params = (("supertrend_dir", -1),)  # -1 = look for column named 'supertrend_dir'
+
+
+class BTSupertrendStrategy(bt.Strategy):
+    """Supertrend: buy on uptrend cross, sell position on downtrend cross."""
+
+    params = (
+        ("order_amount", 0.01),
+    )
+
+    def __init__(self):
+        self.trade_log = []
+        self._prev_dir = None
+
+    def next(self):
+        direction = self.data.supertrend_dir[0]
+
+        if self._prev_dir is None:
+            self._prev_dir = direction
+            return
+
+        if direction == 1.0 and self._prev_dir != 1.0:
+            if not self.position:
+                self.buy(size=self.p.order_amount)
+
+        elif direction == -1.0 and self._prev_dir != -1.0:
+            if self.position.size > 0:
+                self.sell(size=self.position.size)
+
+        self._prev_dir = direction
+
+    def notify_order(self, order):
+        if order.status in [order.Completed]:
+            self.trade_log.append({
+                "side": "buy" if order.isbuy() else "sell",
+                "price": order.executed.price,
+                "size": order.executed.size,
+                "cost": order.executed.value,
+                "commission": order.executed.comm,
+                "datetime": self.data.datetime.datetime(0).isoformat(),
+            })
+
+
+def _compute_supertrend_col(df: pd.DataFrame, period: int, multiplier: float) -> pd.Series:
+    """Compute supertrend direction signal (1=uptrend, -1=downtrend) for each bar.
+
+    Uses the standard Supertrend algorithm: bands are carried forward and tighten
+    in the trend direction; direction changes when close crosses the Supertrend line.
+    """
+    high = df["high"].values
+    low = df["low"].values
+    close = df["close"].values
+    n = len(close)
+
+    tr = [max(high[i] - low[i],
+              abs(high[i] - close[i - 1]),
+              abs(low[i] - close[i - 1])) for i in range(1, n)]
+
+    atr = [float("nan")] * n
+    if n > period:
+        atr[period] = sum(tr[:period]) / period
+        for i in range(period + 1, n):
+            atr[i] = (atr[i - 1] * (period - 1) + tr[i - 1]) / period
+
+    basic_upper = [(high[i] + low[i]) / 2.0 + multiplier * atr[i] for i in range(n)]
+    basic_lower = [(high[i] + low[i]) / 2.0 - multiplier * atr[i] for i in range(n)]
+
+    final_upper = list(basic_upper)
+    final_lower = list(basic_lower)
+    direction = [1.0] * n
+
+    for i in range(period + 1, n):
+        # Final upper band: tighten only when in downtrend
+        if basic_upper[i] < final_upper[i - 1] or close[i - 1] > final_upper[i - 1]:
+            final_upper[i] = basic_upper[i]
+        else:
+            final_upper[i] = final_upper[i - 1]
+
+        # Final lower band: tighten only when in uptrend
+        if basic_lower[i] > final_lower[i - 1] or close[i - 1] < final_lower[i - 1]:
+            final_lower[i] = basic_lower[i]
+        else:
+            final_lower[i] = final_lower[i - 1]
+
+        # Direction based on previous Supertrend line
+        if direction[i - 1] == 1.0:
+            direction[i] = 1.0 if close[i] >= final_lower[i] else -1.0
+        else:
+            direction[i] = -1.0 if close[i] <= final_upper[i] else 1.0
+
+    return pd.Series(direction, index=df.index)
+
+
+STRATEGY_MAP = {
+    "dca": BTDCAStrategy,
+    "grid": BTGridStrategy,
+    "market_making": BTMarketMakingStrategy,
+    "supertrend": BTSupertrendStrategy,
+}
+
+
+# ---------------------------------------------------------------------------
+# Data Loading
+# ---------------------------------------------------------------------------
+
+async def load_ohlcv_dataframe(
+    trading_pair: str,
+    timeframe: str,
+    start_date: datetime,
+    end_date: datetime,
+    exchange: str = "delta_exchange",
+) -> pd.DataFrame:
+    """Load OHLCV data from TimescaleDB into a pandas DataFrame."""
+    engine = create_async_engine(settings.DATABASE_URL, echo=False)
+    session_factory = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
+
+    try:
+        async with session_factory() as session:
+            result = await session.execute(
+                text("""
+                    SELECT open_time, open, high, low, close, volume
+                    FROM ohlcv
+                    WHERE exchange = :exchange
+                      AND trading_pair = :pair
+                      AND timeframe = :tf
+                      AND open_time >= :start
+                      AND open_time <= :end
+                    ORDER BY open_time ASC
+                """),
+                {
+                    "exchange": exchange,
+                    "pair": trading_pair,
+                    "tf": timeframe,
+                    "start": start_date,
+                    "end": end_date,
+                },
+            )
+            rows = result.fetchall()
+    finally:
+        await engine.dispose()
+
+    if not rows:
+        raise ValueError(f"No OHLCV data for {trading_pair} ({timeframe}) from {start_date} to {end_date}")
+
+    df = pd.DataFrame(rows, columns=["datetime", "open", "high", "low", "close", "volume"])
+    df["datetime"] = pd.to_datetime(df["datetime"], utc=True)
+    df = df.set_index("datetime")
+
+    # Convert Decimal to float
+    for col in ["open", "high", "low", "close", "volume"]:
+        df[col] = df[col].astype(float)
+
+    return df
+
+
+# ---------------------------------------------------------------------------
+# Runner
+# ---------------------------------------------------------------------------
+
+def _map_config_to_bt_params(strategy_type: str, config: dict) -> dict:
+    """Convert our strategy config to Backtrader strategy params."""
+    if strategy_type == "dca":
+        return {
+            "order_amount": config.get("order_amount", 0.001),
+            "interval_bars": max(1, config.get("interval_seconds", 3600) // 60),  # convert seconds to 1m bars
+            "side": config.get("side", "buy"),
+        }
+    elif strategy_type == "grid":
+        return {
+            "upper_price": config.get("upper_price", 0),
+            "lower_price": config.get("lower_price", 0),
+            "grid_levels": config.get("grid_levels", 10),
+            "order_amount": config.get("order_amount", 0.01),
+        }
+    elif strategy_type == "market_making":
+        return {
+            "bid_spread": config.get("bid_spread", 0.01),
+            "ask_spread": config.get("ask_spread", 0.01),
+            "order_amount": config.get("order_amount", 0.01),
+            "order_refresh_bars": max(1, config.get("order_refresh_time", 30) // 60),
+        }
+    elif strategy_type == "supertrend":
+        return {
+            "order_amount": config.get("order_amount", 0.01),
+        }
+    return {}
+
+
+def run_backtest_sync(
+    df: pd.DataFrame,
+    strategy_type: str,
+    strategy_config: dict,
+    initial_capital: float = 10000.0,
+    commission: float = 0.001,
+) -> dict:
+    """Run a backtest synchronously using Backtrader. Returns results dict."""
+
+    bt_strategy_cls = STRATEGY_MAP.get(strategy_type)
+    if bt_strategy_cls is None:
+        raise ValueError(f"No backtest adapter for strategy type: {strategy_type}")
+
+    cerebro = bt.Cerebro()
+    bt_params = _map_config_to_bt_params(strategy_type, strategy_config)
+
+    # Supertrend requires a custom data feed with the precomputed direction column
+    if strategy_type == "supertrend":
+        period = strategy_config.get("period", 10)
+        multiplier = float(strategy_config.get("multiplier", 3.0))
+        df_st = df.copy()
+        df_st["supertrend_dir"] = _compute_supertrend_col(df_st, period, multiplier)
+        data = BTSupertrendData(dataname=df_st)
+    else:
+        data = bt.feeds.PandasData(dataname=df)
+
+    cerebro.adddata(data)
+    cerebro.addstrategy(bt_strategy_cls, **bt_params)
+
+    # Broker settings
+    cerebro.broker.setcash(initial_capital)
+    cerebro.broker.setcommission(commission=commission)
+
+    # Add analyzers
+    cerebro.addanalyzer(bt.analyzers.SharpeRatio, _name="sharpe", riskfreerate=0.0)
+    cerebro.addanalyzer(bt.analyzers.DrawDown, _name="drawdown")
+    cerebro.addanalyzer(bt.analyzers.Returns, _name="returns")
+    cerebro.addanalyzer(bt.analyzers.TradeAnalyzer, _name="trades")
+
+    # Track equity curve
+    class EquityObserver(bt.Observer):
+        lines = ("equity",)
+        plotinfo = dict(plot=False)
+
+        def next(self):
+            self.lines.equity[0] = self._owner.broker.getvalue()
+
+    cerebro.addobserver(EquityObserver)
+
+    # Run
+    logger.info(f"Running backtest: {strategy_type}, {len(df)} bars, capital={initial_capital}")
+    results = cerebro.run()
+    strategy_instance = results[0]
+
+    # Extract results
+    final_value = cerebro.broker.getvalue()
+    total_return = (final_value - initial_capital) / initial_capital * 100
+
+    # Sharpe ratio
+    sharpe_analysis = strategy_instance.analyzers.sharpe.get_analysis()
+    sharpe_ratio = sharpe_analysis.get("sharperatio")
+
+    # Drawdown
+    dd_analysis = strategy_instance.analyzers.drawdown.get_analysis()
+    max_drawdown = dd_analysis.get("max", {}).get("drawdown", 0)
+
+    # Trade stats
+    trade_analysis = strategy_instance.analyzers.trades.get_analysis()
+    total_trades = trade_analysis.get("total", {}).get("total", 0)
+    won = trade_analysis.get("won", {}).get("total", 0)
+    lost = trade_analysis.get("lost", {}).get("total", 0)
+    win_rate = (won / total_trades * 100) if total_trades > 0 else 0
+
+    # Build equity curve from observer data
+    equity_curve = []
+    for i, dt in enumerate(strategy_instance.data.datetime.array):
+        if i < len(strategy_instance.data):
+            try:
+                ts = bt.num2date(dt).isoformat()
+                # Get the equity value at this point
+                equity_curve.append({
+                    "timestamp": ts,
+                    "equity": round(final_value, 2),  # Will be refined below
+                })
+            except Exception:
+                pass
+
+    # Better equity curve: recalculate from trade log
+    equity_curve = _build_equity_curve(
+        df, strategy_instance.trade_log, initial_capital, commission
+    )
+
+    results_dict = {
+        "initial_capital": initial_capital,
+        "final_value": round(final_value, 2),
+        "total_return_pct": round(total_return, 2),
+        "sharpe_ratio": round(sharpe_ratio, 4) if sharpe_ratio else None,
+        "max_drawdown_pct": round(max_drawdown, 2),
+        "total_trades": total_trades,
+        "winning_trades": won,
+        "losing_trades": lost,
+        "win_rate_pct": round(win_rate, 2),
+        "commission": commission,
+    }
+
+    trade_log = strategy_instance.trade_log
+
+    return {
+        "results": results_dict,
+        "equity_curve": equity_curve,
+        "trade_log": trade_log,
+    }
+
+
+def _build_equity_curve(
+    df: pd.DataFrame,
+    trade_log: list[dict],
+    initial_capital: float,
+    commission: float,
+) -> list[dict]:
+    """Build an equity curve by sampling portfolio value at regular intervals."""
+    # Simple approach: track cash + position value over time
+    if df.empty:
+        return []
+
+    # Sample every N bars to keep the curve manageable
+    total_bars = len(df)
+    sample_interval = max(1, total_bars // 200)  # ~200 data points max
+
+    cash = initial_capital
+    position = 0.0
+    trade_idx = 0
+
+    # Sort trades by datetime
+    sorted_trades = sorted(trade_log, key=lambda t: t.get("datetime", ""))
+
+    curve = []
+    for i, (ts, row) in enumerate(df.iterrows()):
+        # Apply any trades at this timestamp
+        while trade_idx < len(sorted_trades):
+            trade = sorted_trades[trade_idx]
+            trade_dt = trade.get("datetime", "")
+            if trade_dt and trade_dt <= ts.isoformat():
+                price = trade["price"]
+                size = trade["size"]
+                comm = trade.get("commission", price * size * commission)
+                if trade["side"] == "buy":
+                    cash -= price * size + comm
+                    position += size
+                else:
+                    cash += price * size - comm
+                    position -= size
+                trade_idx += 1
+            else:
+                break
+
+        if i % sample_interval == 0 or i == total_bars - 1:
+            equity = cash + position * row["close"]
+            curve.append({
+                "timestamp": ts.isoformat(),
+                "equity": round(equity, 2),
+            })
+
+    return curve

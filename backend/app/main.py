@@ -1,0 +1,117 @@
+import logging
+import time
+from contextlib import asynccontextmanager
+
+from fastapi import FastAPI, Request, Response
+from fastapi.middleware.cors import CORSMiddleware
+from sqlalchemy import text
+
+from app.config import get_settings
+from app.core.database import engine, Base, get_db
+from app.api.v1 import auth, accounts, strategies, backtests, market, orders, websocket
+from app.services.bot_manager import bot_manager
+
+settings = get_settings()
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    import asyncio
+    hb_listener = asyncio.create_task(bot_manager.start_hb_event_listener(), name="hb-event-listener")
+    yield
+    hb_listener.cancel()
+    await bot_manager.shutdown_all()
+
+# Structured logging
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
+    datefmt="%Y-%m-%d %H:%M:%S",
+)
+logger = logging.getLogger("algogain")
+
+app = FastAPI(
+    title="Algogain",
+    description="Algorithmic Crypto Trading Platform",
+    version="0.1.0",
+    docs_url="/api/docs",
+    redoc_url="/api/redoc",
+    lifespan=lifespan,
+)
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=settings.cors_origins_list,
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+
+@app.middleware("http")
+async def add_security_headers(request: Request, call_next):
+    """Add security headers to all responses."""
+    response: Response = await call_next(request)
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["X-Frame-Options"] = "DENY"
+    response.headers["X-XSS-Protection"] = "1; mode=block"
+    response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
+    return response
+
+
+@app.middleware("http")
+async def log_requests(request: Request, call_next):
+    """Log request duration for API calls."""
+    if request.url.path.startswith("/api/"):
+        start = time.time()
+        response = await call_next(request)
+        duration_ms = (time.time() - start) * 1000
+        logger.info(
+            f"{request.method} {request.url.path} -> {response.status_code} ({duration_ms:.0f}ms)"
+        )
+        return response
+    return await call_next(request)
+
+
+app.include_router(auth.router, prefix="/api/v1/auth", tags=["auth"])
+app.include_router(accounts.router, prefix="/api/v1/accounts", tags=["accounts"])
+app.include_router(strategies.router, prefix="/api/v1/strategies", tags=["strategies"])
+app.include_router(backtests.router, prefix="/api/v1/backtests", tags=["backtests"])
+app.include_router(market.router, prefix="/api/v1/market", tags=["market"])
+app.include_router(orders.router, prefix="/api/v1/orders", tags=["orders"])
+app.include_router(websocket.router)
+
+
+@app.get("/api/v1/health")
+async def health_check():
+    """Health check with database and Redis connectivity status."""
+    health = {"status": "ok", "services": {}}
+
+    # Check database
+    try:
+        from app.core.database import async_session
+        async with async_session() as session:
+            await session.execute(text("SELECT 1"))
+        health["services"]["database"] = "ok"
+    except Exception as e:
+        health["services"]["database"] = f"error: {str(e)}"
+        health["status"] = "degraded"
+
+    # Check Redis
+    try:
+        import redis.asyncio as aioredis
+        r = aioredis.from_url(settings.REDIS_URL)
+        await r.ping()
+        await r.aclose()
+        health["services"]["redis"] = "ok"
+    except Exception as e:
+        health["services"]["redis"] = f"error: {str(e)}"
+        health["status"] = "degraded"
+
+    # Strategy engine status
+    health["services"]["bot_manager"] = {
+        "running_strategies": bot_manager.running_count,
+        "total_instances": len(bot_manager._instances),
+    }
+
+    return health

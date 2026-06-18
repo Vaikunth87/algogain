@@ -1,0 +1,41 @@
+from pydantic_settings import BaseSettings
+from functools import lru_cache
+
+
+class Settings(BaseSettings):
+    # Database
+    DATABASE_URL: str = "postgresql+asyncpg://algogain:changeme@db:5432/algogain"
+
+    # Redis
+    REDIS_URL: str = "redis://redis:6379/0"
+
+    # JWT
+    JWT_SECRET_KEY: str = "changeme_jwt_secret_at_least_32_chars_long"
+    JWT_ALGORITHM: str = "HS256"
+    JWT_ACCESS_TOKEN_EXPIRE_MINUTES: int = 15
+    JWT_REFRESH_TOKEN_EXPIRE_DAYS: int = 7
+
+    # Encryption
+    MASTER_ENCRYPTION_KEY: str = "changeme_master_key_at_least_32_chars"
+
+    # CORS
+    CORS_ORIGINS: str = "http://localhost:3000,http://localhost"
+
+    # Delta Exchange
+    DELTA_EXCHANGE_BASE_URL: str = "https://api.india.delta.exchange"
+    DELTA_EXCHANGE_TESTNET_URL: str = "https://cdn-ind.testnet.deltaex.org"
+    DELTA_EXCHANGE_WS_URL: str = "wss://socket.india.delta.exchange"
+
+    # CoinDCX
+    COINDCX_BASE_URL: str = "https://api.coindcx.com"
+
+    @property
+    def cors_origins_list(self) -> list[str]:
+        return [origin.strip() for origin in self.CORS_ORIGINS.split(",")]
+
+    model_config = {"env_file": ".env", "extra": "ignore"}
+
+
+@lru_cache
+def get_settings() -> Settings:
+    return Settings()

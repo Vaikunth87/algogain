@@ -5,7 +5,7 @@ import json
 import logging
 
 import redis.asyncio as aioredis
-from fastapi import APIRouter, WebSocket, WebSocketDisconnect, Query
+from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 
 from app.core.security import decode_token
 from app.config import get_settings
@@ -16,19 +16,30 @@ router = APIRouter()
 
 
 @router.websocket("/ws/v1/live")
-async def websocket_endpoint(websocket: WebSocket, token: str = Query(default="")):
+async def websocket_endpoint(websocket: WebSocket):
     """WebSocket endpoint that streams strategy events to the frontend.
 
-    Connect with: ws://localhost:8000/ws/v1/live?token=<access_token>
+    After connecting, the client must send {"token": "<access_token>"} as the
+    first message. The connection is closed if auth fails or no message arrives
+    within 10 seconds.
     """
-    # Authenticate
+    await websocket.accept()
+
+    # Expect auth message as first frame (10-second window)
+    try:
+        raw = await asyncio.wait_for(websocket.receive_text(), timeout=10.0)
+        data = json.loads(raw)
+        token = data.get("token", "")
+    except (asyncio.TimeoutError, json.JSONDecodeError, KeyError):
+        await websocket.close(code=4001, reason="Auth required")
+        return
+
     payload = decode_token(token)
     if payload is None or payload.get("type") != "access":
         await websocket.close(code=4001, reason="Invalid token")
         return
 
     user_id = payload.get("sub")
-    await websocket.accept()
     logger.info(f"WebSocket connected for user {user_id}")
 
     # Subscribe to Redis Pub/Sub for strategy events
@@ -38,7 +49,6 @@ async def websocket_endpoint(websocket: WebSocket, token: str = Query(default=""
 
     try:
         while True:
-            # Check for messages from Redis
             message = await pubsub.get_message(ignore_subscribe_messages=True, timeout=1.0)
             if message and message["type"] == "message":
                 data = message["data"]
@@ -46,7 +56,6 @@ async def websocket_endpoint(websocket: WebSocket, token: str = Query(default=""
                     data = data.decode()
                 await websocket.send_text(data)
 
-            # Small sleep to prevent busy loop
             await asyncio.sleep(0.1)
 
     except WebSocketDisconnect:

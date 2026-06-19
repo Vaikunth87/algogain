@@ -196,8 +196,8 @@ export default function StrategyBuilder() {
 
           {step === 1 && (
             <>
-              <Form.Item name="account_id" label="Exchange Account" rules={[{ required: true }]}>
-                <Select placeholder="Select exchange account">
+              <Form.Item name="account_id" label="Exchange Account (optional for paper/backtest strategies)">
+                <Select placeholder="Select exchange account (leave blank for backtest only)" allowClear>
                   {accounts?.map((acc: any) => (
                     <Select.Option key={acc.id} value={acc.id}>
                       {acc.exchange} - {acc.label || acc.id.slice(0, 8)}

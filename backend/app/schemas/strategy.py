@@ -7,7 +7,7 @@ from pydantic import BaseModel
 class StrategyCreate(BaseModel):
     name: str
     strategy_type: str  # 'market_making', 'grid', 'dca', 'custom_script'
-    account_id: UUID
+    account_id: UUID | None = None
     trading_pair: str
     config: dict = {}
     is_paper: bool = True
@@ -23,7 +23,7 @@ class StrategyResponse(BaseModel):
     id: UUID
     name: str
     strategy_type: str
-    account_id: UUID
+    account_id: UUID | None
     trading_pair: str
     config: dict
     script_path: str | None

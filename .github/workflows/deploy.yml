@@ -36,4 +36,4 @@ jobs:
         run: |
           ssh -i ~/.ssh/deploy_key -o StrictHostKeyChecking=no \
             prashanthvijayakumar@34.56.134.92 \
-            "cd /home/prashanthvijayakumar/algogain && docker compose up --build -d && docker compose restart nginx"
+            "cd /home/prashanthvijayakumar/algogain && docker compose down --remove-orphans && docker compose up --build -d && docker compose restart nginx"

@@ -1,7 +1,7 @@
 """Backtest runner - executes strategy backtests using Backtrader."""
 
 import logging
-from datetime import datetime
+from datetime import datetime, timezone
 from decimal import Decimal
 
 import backtrader as bt
@@ -355,6 +355,7 @@ def run_backtest_sync(
     strategy_config: dict,
     initial_capital: float = 10000.0,
     commission: float = 0.001,
+    actual_start_date: datetime | None = None,
 ) -> dict:
     """Run a backtest synchronously using Backtrader. Returns results dict."""
 
@@ -365,12 +366,18 @@ def run_backtest_sync(
     cerebro = bt.Cerebro()
     bt_params = _map_config_to_bt_params(strategy_type, strategy_config)
 
-    # Supertrend requires a custom data feed with the precomputed direction column
+    # Supertrend requires a custom data feed with the precomputed direction column.
+    # Direction is computed on the FULL df (including warmup candles when provided by
+    # the task), then the df is trimmed to actual_start_date so trades only execute
+    # in the real backtest window — matching TradingView's pre-stabilised ATR.
     if strategy_type == "supertrend":
         period = strategy_config.get("period", 10)
         multiplier = float(strategy_config.get("multiplier", 3.0))
         df_st = df.copy()
         df_st["supertrend_dir"] = _compute_supertrend_col(df_st, period, multiplier)
+        if actual_start_date is not None:
+            start_tz = actual_start_date if actual_start_date.tzinfo else actual_start_date.replace(tzinfo=timezone.utc)
+            df_st = df_st[df_st.index >= start_tz]
         data = BTSupertrendData(dataname=df_st)
     else:
         data = bt.feeds.PandasData(dataname=df)

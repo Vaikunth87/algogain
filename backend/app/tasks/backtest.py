@@ -2,7 +2,7 @@
 
 import asyncio
 import logging
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine, async_sessionmaker
@@ -12,6 +12,8 @@ from app.models.backtest import Backtest
 from app.models.strategy import Strategy
 from app.services.backtest_runner import load_ohlcv_dataframe, run_backtest_sync
 from app.tasks import celery_app
+
+_TF_SECONDS = {"1m": 60, "5m": 300, "15m": 900, "30m": 1800, "1h": 3600, "4h": 14400, "1d": 86400}
 
 settings = get_settings()
 logger = logging.getLogger(__name__)
@@ -69,13 +71,28 @@ def run_backtest(self, backtest_id: str):
                 commission = config.get("commission", 0.001)
                 timeframe = config.get("timeframe", "1h")
 
-                # Load OHLCV data
-                df = await load_ohlcv_dataframe(
-                    trading_pair=strategy.trading_pair,
-                    timeframe=timeframe,
-                    start_date=start_date,
-                    end_date=end_date,
-                )
+                # For Supertrend, fetch warmup candles so ATR is pre-stabilized
+                # before the backtest range — this matches TradingView's behaviour.
+                actual_start_date = None
+                if strategy.strategy_type == "supertrend":
+                    period = strategy.config.get("period", 10)
+                    tf_secs = _TF_SECONDS.get(timeframe, 3600)
+                    warmup_bars = period * 10  # 10× period gives a well-settled ATR
+                    warmup_start = start_date - timedelta(seconds=warmup_bars * tf_secs)
+                    actual_start_date = start_date
+                    df = await load_ohlcv_dataframe(
+                        trading_pair=strategy.trading_pair,
+                        timeframe=timeframe,
+                        start_date=warmup_start,
+                        end_date=end_date,
+                    )
+                else:
+                    df = await load_ohlcv_dataframe(
+                        trading_pair=strategy.trading_pair,
+                        timeframe=timeframe,
+                        start_date=start_date,
+                        end_date=end_date,
+                    )
 
                 logger.info(f"Loaded {len(df)} bars for backtest {backtest_id}")
 
@@ -86,6 +103,7 @@ def run_backtest(self, backtest_id: str):
                     strategy_config=strategy.config,
                     initial_capital=initial_capital,
                     commission=commission,
+                    actual_start_date=actual_start_date,
                 )
 
                 # Save results

@@ -254,11 +254,10 @@ export default function MarketData() {
               value={selectedExchange}
               onChange={(v) => {
                 setSelectedExchange(v)
-                setSelectedPair(v === 'coindcx' ? 'BTCUSDT' : 'BTCUSD')
+                setSelectedPair('BTCUSD')
               }}
               options={[
                 { label: 'Delta Exchange', value: 'delta_exchange' },
-                { label: 'CoinDCX', value: 'coindcx' },
               ]}
             />
           </Col>

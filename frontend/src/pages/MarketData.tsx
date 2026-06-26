@@ -217,6 +217,32 @@ export default function MarketData() {
     chartRef.current?.timeScale().fitContent()
   }, [ohlcvData])
 
+  const handleDownloadCSV = () => {
+    if (!ohlcvData?.data?.length) {
+      message.warning('No data to download. Backfill data first.')
+      return
+    }
+    const rows = [
+      ['DateTime', 'Open', 'High', 'Low', 'Close', 'Volume'],
+      ...ohlcvData.data.map((d: any) => [
+        new Date(d.time * 1000).toISOString(),
+        d.open,
+        d.high,
+        d.low,
+        d.close,
+        d.volume ?? '',
+      ]),
+    ]
+    const csv = rows.map((r) => r.join(',')).join('\n')
+    const blob = new Blob([csv], { type: 'text/csv' })
+    const url = URL.createObjectURL(blob)
+    const a = document.createElement('a')
+    a.href = url
+    a.download = `${selectedPair}_${selectedTimeframe}_${dayjs(chartFrom).format('YYYY-MM-DD')}_${dayjs(chartTo).format('YYYY-MM-DD')}.csv`
+    a.click()
+    URL.revokeObjectURL(url)
+  }
+
   const handleBackfill = () => {
     backfillMutation.mutate({
       pair: selectedPair,
@@ -366,6 +392,16 @@ export default function MarketData() {
             {ohlcvData && <Tag color="blue">{ohlcvData.count} candles</Tag>}
             {ohlcvLoading && <Spin size="small" />}
           </Space>
+        }
+        extra={
+          <Button
+            icon={<DownloadOutlined />}
+            size="small"
+            onClick={handleDownloadCSV}
+            disabled={!ohlcvData?.data?.length}
+          >
+            Download CSV
+          </Button>
         }
       >
         <div ref={chartContainerRef} />

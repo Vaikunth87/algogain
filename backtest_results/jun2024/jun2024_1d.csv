@@ -1,0 +1,2 @@
+timeframe,trade_num,tv_datetime_ist,tv_side,tv_price_usd,our_price_usd,price_delta_usd,tv_net_pnl,status
+1d,4,2024-06-22,SHORT,64164.5,64164.5,0.0,-1311.08,MATCH

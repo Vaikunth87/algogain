@@ -1,0 +1,5 @@
+timeframe,tv_signals,our_signals,matched,match_pct,wrong_direction,not_found,cold_start_extra,avg_price_delta_usd,tv_cumulative_pnl
+1d,26,27,25,96.2%,0,1,2,0.0,-54805.11
+1h,491,502,487,99.2%,0,4,15,0.0,-16612.24
+5m,1040,1203,1026,98.7%,0,14,177,-0.0,3463.23
+1m,1447,2891,1437,99.3%,0,10,1454,-0.0,-37316.52

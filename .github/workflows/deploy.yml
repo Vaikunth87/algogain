@@ -35,5 +35,18 @@ jobs:
       - name: Restart services
         run: |
           ssh -i ~/.ssh/deploy_key -o StrictHostKeyChecking=no \
-            prashanthvijayakumar@34.56.134.92 \
-            "cd /home/prashanthvijayakumar/algogain && docker compose down --remove-orphans && docker compose up --build -d && docker compose restart nginx"
+            prashanthvijayakumar@34.56.134.92 "
+              cd /home/prashanthvijayakumar/algogain
+
+              # Graceful stop via compose (best effort)
+              docker compose down --remove-orphans --timeout 30 || true
+
+              # Hard-remove any leftover algogain containers regardless of project label
+              docker ps -aq --filter 'name=algogain' | xargs -r docker rm -f 2>/dev/null || true
+
+              # Remove the network so compose can recreate it cleanly
+              docker network rm algogain_default 2>/dev/null || true
+
+              docker compose up --build -d
+              docker compose restart nginx
+            "

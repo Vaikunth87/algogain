@@ -303,8 +303,12 @@ export default function StrategyBuilder() {
                   <Form.Item name={['config', 'multiplier']} label="Multiplier" initialValue={3.0}>
                     <InputNumber min={0.5} max={10} step={0.5} style={{ width: '100%' }} />
                   </Form.Item>
-                  <Form.Item name={['config', 'order_amount']} label="Order Amount" initialValue={0.01}>
-                    <InputNumber min={0.0001} step={0.01} style={{ width: '100%' }} />
+                  <Form.Item
+                    name={['config', 'order_value']}
+                    label="Position Size (USD) — set same as Initial Capital to match TradingView"
+                    initialValue={150000}
+                  >
+                    <InputNumber min={100} step={1000} style={{ width: '100%' }} formatter={(v) => `$ ${v}`.replace(/\B(?=(\d{3})+(?!\d))/g, ',')} />
                   </Form.Item>
                 </>
               )}

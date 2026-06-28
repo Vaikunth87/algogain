@@ -165,15 +165,28 @@ class BTSupertrendData(bt.feeds.PandasData):
 
 
 class BTSupertrendStrategy(bt.Strategy):
-    """Supertrend: buy on uptrend cross, sell position on downtrend cross."""
+    """Supertrend: mirrors TradingView's default strategy.
+
+    Always in the market — goes long on bullish flip, short on bearish flip.
+    Position size is either a fixed USD value (order_value > 0, matches TV's
+    percent-of-equity sizing) or a fixed quantity (order_amount fallback).
+    """
 
     params = (
-        ("order_amount", 0.01),
+        ("order_amount", 0.01),   # fixed qty fallback
+        ("order_value", 0.0),     # fixed USD per position (set > 0 to match TV)
     )
 
     def __init__(self):
         self.trade_log = []
         self._prev_dir = None
+        self._signal_dt = None  # bar datetime when signal fired (matches TradingView date)
+
+    def _size(self):
+        if self.p.order_value > 0:
+            price = self.data.close[0]
+            return self.p.order_value / price if price > 0 else self.p.order_amount
+        return self.p.order_amount
 
     def next(self):
         direction = self.data.supertrend_dir[0]
@@ -183,24 +196,32 @@ class BTSupertrendStrategy(bt.Strategy):
             return
 
         if direction == 1.0 and self._prev_dir != 1.0:
-            if not self.position:
-                self.buy(size=self.p.order_amount)
+            # Bullish flip: close short position (if any), enter long
+            self._signal_dt = self.data.datetime.datetime(0).isoformat()
+            if self.position.size < 0:
+                self.close()
+            self.buy(size=self._size())
 
         elif direction == -1.0 and self._prev_dir != -1.0:
+            # Bearish flip: close long position (if any), enter short
+            self._signal_dt = self.data.datetime.datetime(0).isoformat()
             if self.position.size > 0:
-                self.sell(size=self.position.size)
+                self.close()
+            self.sell(size=self._size())
 
         self._prev_dir = direction
 
     def notify_order(self, order):
         if order.status in [order.Completed]:
+            # Use signal bar datetime so dates match TradingView (TV records signal date,
+            # not next-bar execution date).
             self.trade_log.append({
                 "side": "buy" if order.isbuy() else "sell",
                 "price": order.executed.price,
-                "size": order.executed.size,
-                "cost": order.executed.value,
+                "size": abs(order.executed.size),
+                "cost": abs(order.executed.value),
                 "commission": order.executed.comm,
-                "datetime": self.data.datetime.datetime(0).isoformat(),
+                "datetime": self._signal_dt or self.data.datetime.datetime(0).isoformat(),
             })
 
 
@@ -345,6 +366,7 @@ def _map_config_to_bt_params(strategy_type: str, config: dict) -> dict:
     elif strategy_type == "supertrend":
         return {
             "order_amount": config.get("order_amount", 0.01),
+            "order_value": float(config.get("order_value", 0.0)),
         }
     return {}
 

@@ -168,13 +168,19 @@ class BTSupertrendStrategy(bt.Strategy):
     """Supertrend: mirrors TradingView's default strategy.
 
     Always in the market — goes long on bullish flip, short on bearish flip.
-    Position size is either a fixed USD value (order_value > 0, matches TV's
-    percent-of-equity sizing) or a fixed quantity (order_amount fallback).
+    Position sizing, in priority order:
+      1. size_pct > 0: percent of current equity (cash + open position marked
+         at signal-bar close), recomputed per trade — TradingView's
+         percent-of-equity sizing. TV's BTCUSD.P export uses size_pct=15 with
+         $1,000,000 initial capital (= ~$150K per trade, compounding).
+      2. order_value > 0: fixed USD notional per position.
+      3. order_amount: fixed quantity fallback.
     """
 
     params = (
         ("order_amount", 0.01),   # fixed qty fallback
-        ("order_value", 0.0),     # fixed USD per position (set > 0 to match TV)
+        ("order_value", 0.0),     # fixed USD per position
+        ("size_pct", 0.0),        # percent of equity per position (TV-style compounding)
     )
 
     def __init__(self):
@@ -183,9 +189,13 @@ class BTSupertrendStrategy(bt.Strategy):
         self._signal_dt = None  # bar datetime when signal fired (matches TradingView date)
 
     def _size(self):
+        price = self.data.close[0]
+        if price <= 0:
+            return self.p.order_amount
+        if self.p.size_pct > 0:
+            return (self.p.size_pct / 100.0) * self.broker.getvalue() / price
         if self.p.order_value > 0:
-            price = self.data.close[0]
-            return self.p.order_value / price if price > 0 else self.p.order_amount
+            return self.p.order_value / price
         return self.p.order_amount
 
     def next(self):
@@ -367,6 +377,7 @@ def _map_config_to_bt_params(strategy_type: str, config: dict) -> dict:
         return {
             "order_amount": config.get("order_amount", 0.01),
             "order_value": float(config.get("order_value", 0.0)),
+            "size_pct": float(config.get("size_pct", 0.0)),
         }
     return {}
 

@@ -1,0 +1,5 @@
+timeframe,tv_entries,matched,match_pct,avg_price_delta_usd,max_price_delta_usd,side_mismatch,missing_in_ours,extra_in_ours
+1d,26,25,96.2%,0.00,0.00,0,1,2
+1h,491,487,99.2%,0.00,0.00,0,4,15
+5m,1040,1038,99.8%,0.00,0.50,0,2,1569
+1m,1447,1446,99.9%,0.00,1.00,0,1,2950

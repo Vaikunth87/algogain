@@ -351,6 +351,59 @@ async def load_ohlcv_dataframe(
 # Runner
 # ---------------------------------------------------------------------------
 
+def _annotate_trade_pnl(trade_log: list[dict], initial_capital: float) -> None:
+    """Annotate fills with realized PnL, TradingView-style.
+
+    Walks the fill sequence reconstructing the position. A fill that reduces or
+    closes the open position gets net_pnl (gross - entry/exit commissions),
+    net_pnl_pct (vs entry cost), and the running cumulative_pnl /
+    cumulative_pnl_pct (vs initial capital). Opening fills carry only the
+    cumulative columns so the table reads like TV's trade list.
+    """
+    pos_qty = 0.0        # signed position (+ long, - short)
+    avg_price = 0.0
+    entry_comm = 0.0
+    cum_pnl = 0.0
+
+    for fill in trade_log:
+        qty = fill.get("size", 0.0) or 0.0
+        signed = qty if fill.get("side") == "buy" else -qty
+        price = fill.get("price", 0.0) or 0.0
+        comm = fill.get("commission", 0.0) or 0.0
+        fill["net_pnl"] = None
+        fill["net_pnl_pct"] = None
+
+        if pos_qty != 0 and (signed * pos_qty) < 0:
+            close_qty = min(abs(signed), abs(pos_qty))
+            direction = 1 if pos_qty > 0 else -1
+            gross = (price - avg_price) * close_qty * direction
+            frac = close_qty / abs(pos_qty)
+            net = gross - entry_comm * frac - comm
+            entry_cost = avg_price * close_qty
+            fill["net_pnl"] = round(net, 2)
+            fill["net_pnl_pct"] = round(100 * net / entry_cost, 2) if entry_cost else None
+            cum_pnl += net
+            entry_comm *= (1 - frac)
+            remainder = signed + pos_qty
+            if remainder != 0 and abs(signed) > abs(pos_qty):
+                # fill flipped through zero: leftover opens a new position here
+                avg_price = price
+                entry_comm = 0.0
+            pos_qty = remainder
+        else:
+            # opening or adding to a position
+            total = abs(pos_qty) + abs(signed)
+            if total > 0:
+                avg_price = (avg_price * abs(pos_qty) + price * abs(signed)) / total
+            entry_comm += comm
+            pos_qty += signed
+
+        fill["cumulative_pnl"] = round(cum_pnl, 2)
+        fill["cumulative_pnl_pct"] = (
+            round(100 * cum_pnl / initial_capital, 2) if initial_capital else None
+        )
+
+
 def _map_config_to_bt_params(strategy_type: str, config: dict) -> dict:
     """Convert our strategy config to Backtrader strategy params."""
     if strategy_type == "dca":
@@ -495,6 +548,7 @@ def run_backtest_sync(
     }
 
     trade_log = strategy_instance.trade_log
+    _annotate_trade_pnl(trade_log, initial_capital)
 
     return {
         "results": results_dict,

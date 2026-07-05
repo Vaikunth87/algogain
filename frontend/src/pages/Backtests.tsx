@@ -153,8 +153,8 @@ export default function Backtests() {
         config: {
           start_date: start.toISOString(),
           end_date: end.toISOString(),
-          initial_capital: values.initial_capital || 10000,
-          commission: (values.commission || 0.1) / 100,
+          initial_capital: values.initial_capital ?? 10000,
+          commission: (values.commission ?? 0.1) / 100,
           timeframe: values.timeframe || '1h',
         },
       })
@@ -254,6 +254,50 @@ export default function Backtests() {
       dataIndex: 'commission',
       key: 'commission',
       render: (c: number) => c?.toFixed(4),
+    },
+    {
+      title: 'Net PnL',
+      dataIndex: 'net_pnl',
+      key: 'net_pnl',
+      render: (v: number | null) =>
+        v == null ? '-' : (
+          <Text style={{ color: v >= 0 ? '#52c41a' : '#ff4d4f' }}>
+            {v >= 0 ? '+' : ''}{v.toFixed(2)}
+          </Text>
+        ),
+    },
+    {
+      title: 'Net PnL %',
+      dataIndex: 'net_pnl_pct',
+      key: 'net_pnl_pct',
+      render: (v: number | null) =>
+        v == null ? '-' : (
+          <Text style={{ color: v >= 0 ? '#52c41a' : '#ff4d4f' }}>
+            {v >= 0 ? '+' : ''}{v.toFixed(2)}%
+          </Text>
+        ),
+    },
+    {
+      title: 'Cumulative PnL',
+      dataIndex: 'cumulative_pnl',
+      key: 'cumulative_pnl',
+      render: (v: number | null) =>
+        v == null ? '-' : (
+          <Text style={{ color: v >= 0 ? '#52c41a' : '#ff4d4f' }}>
+            {v >= 0 ? '+' : ''}{v.toFixed(2)}
+          </Text>
+        ),
+    },
+    {
+      title: 'Cumulative PnL %',
+      dataIndex: 'cumulative_pnl_pct',
+      key: 'cumulative_pnl_pct',
+      render: (v: number | null) =>
+        v == null ? '-' : (
+          <Text style={{ color: v >= 0 ? '#52c41a' : '#ff4d4f' }}>
+            {v >= 0 ? '+' : ''}{v.toFixed(2)}%
+          </Text>
+        ),
     },
   ]
 

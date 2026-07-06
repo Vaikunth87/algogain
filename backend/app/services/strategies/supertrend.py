@@ -67,8 +67,14 @@ def _compute_supertrend(highs, lows, closes, period: int, multiplier: float):
 class SupertrendStrategy(BaseStrategy):
     """Supertrend indicator strategy.
 
-    Buys when price crosses into an uptrend and sells when it crosses into a downtrend.
-    Uses a rolling window of tick prices as OHLCV proxy (bid=low, ask=high, last=close).
+    Always-in-market like the backtest engine: opens a long on a bullish flip
+    and (when allow_short) reverses into a short on a bearish flip, so live
+    behavior mirrors backtested results.
+
+    Position sizing, in priority order (same as BTSupertrendStrategy):
+      1. size_pct > 0: percent of exchange USD equity per trade (compounding).
+      2. order_value > 0: fixed USD notional per trade.
+      3. order_amount: fixed quantity fallback.
     """
 
     def __init__(self, **kwargs):
@@ -76,13 +82,47 @@ class SupertrendStrategy(BaseStrategy):
         self.period = int(self.config.get("period", 10))
         self.multiplier = float(self.config.get("multiplier", 3.0))
         self.order_amount = float(self.config.get("order_amount", 0.01))
+        self.order_value = float(self.config.get("order_value", 0.0))
+        self.size_pct = float(self.config.get("size_pct", 0.0))
+        self.allow_short = bool(self.config.get("allow_short", True))
 
         buf = self.period + 5
         self._highs: deque = deque(maxlen=buf)
         self._lows: deque = deque(maxlen=buf)
         self._closes: deque = deque(maxlen=buf)
         self._prev_direction: int | None = None
-        self._position_size: float = 0.0
+        self._position_size: float = 0.0  # signed: + long, - short
+
+    async def _equity_usd(self) -> float | None:
+        """Total USD-stable wallet balance, or None if unavailable."""
+        try:
+            balances = await self.client.get_balances()
+            rows = balances.get("result", []) if isinstance(balances, dict) else []
+            total = 0.0
+            for row in rows:
+                symbol = str(
+                    row.get("asset_symbol") or row.get("currency") or row.get("asset") or ""
+                ).upper()
+                if symbol in ("USD", "USDT", "USDC"):
+                    total += float(row.get("balance") or row.get("available_balance") or 0)
+            return total if total > 0 else None
+        except Exception as e:
+            logger.warning(f"Strategy {self.strategy_id}: balance fetch failed: {e}")
+            return None
+
+    async def _entry_size(self, price: float) -> float:
+        if price and price > 0:
+            if self.size_pct > 0:
+                equity = await self._equity_usd()
+                if equity:
+                    return (self.size_pct / 100.0) * equity / price
+                logger.warning(
+                    f"Strategy {self.strategy_id}: size_pct={self.size_pct} configured but "
+                    f"equity unavailable — falling back to order_value/order_amount"
+                )
+            if self.order_value > 0:
+                return self.order_value / price
+        return self.order_amount
 
     async def on_tick(self):
         price = await self.get_last_price()
@@ -114,16 +154,35 @@ class SupertrendStrategy(BaseStrategy):
             return
 
         if direction == 1 and self._prev_direction != 1:
-            result = await self.buy(self.order_amount)
+            # close short (if any), then open long — mirrors the backtest flip
+            if self._position_size < 0:
+                result = await self.buy(-self._position_size)
+                if result:
+                    self._position_size = 0.0
+                logger.info(
+                    f"Strategy {self.strategy_id}: CLOSE SHORT @ {price:.2f}"
+                )
+            qty = await self._entry_size(price)
+            result = await self.buy(qty)
             if result:
-                self._position_size += self.order_amount
-            logger.info(f"Strategy {self.strategy_id}: BUY {self.order_amount} @ {price:.2f}")
+                self._position_size += qty
+            logger.info(f"Strategy {self.strategy_id}: BUY {qty:.6f} @ {price:.2f}")
 
-        elif direction == -1 and self._prev_direction != -1 and self._position_size > 0:
-            result = await self.sell(self._position_size)
-            if result:
-                self._position_size = 0.0
-            logger.info(f"Strategy {self.strategy_id}: SELL @ {price:.2f}")
+        elif direction == -1 and self._prev_direction != -1:
+            # close long (if any), then open short when allowed
+            if self._position_size > 0:
+                result = await self.sell(self._position_size)
+                if result:
+                    self._position_size = 0.0
+                logger.info(f"Strategy {self.strategy_id}: CLOSE LONG @ {price:.2f}")
+            if self.allow_short and self._position_size == 0:
+                qty = await self._entry_size(price)
+                result = await self.sell(qty)
+                if result:
+                    self._position_size -= qty
+                logger.info(
+                    f"Strategy {self.strategy_id}: SHORT {qty:.6f} @ {price:.2f}"
+                )
 
         self._prev_direction = direction
 

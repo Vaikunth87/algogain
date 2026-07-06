@@ -53,6 +53,8 @@ STRATEGY_TEMPLATES = {
             "period": 10,
             "multiplier": 3.0,
             "order_amount": 0.01,
+            "order_value": 0.0,
+            "size_pct": 0.0,
         },
     },
     "custom_script": {

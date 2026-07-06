@@ -71,6 +71,11 @@ def run_backtest(self, backtest_id: str):
                 commission = config.get("commission", 0.001)
                 timeframe = config.get("timeframe", "1h")
 
+                if not initial_capital or initial_capital <= 0:
+                    raise ValueError("initial_capital must be a positive number")
+                if commission < 0:
+                    raise ValueError("commission must be zero or a positive number")
+
                 # For Supertrend, fetch warmup candles so ATR is pre-stabilized
                 # before the backtest range — this matches TradingView's behaviour.
                 actual_start_date = None

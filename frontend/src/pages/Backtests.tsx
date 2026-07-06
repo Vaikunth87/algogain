@@ -1,6 +1,7 @@
 import { useState, useEffect, useRef } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import {
+  Alert,
   Card,
   Table,
   Tag,
@@ -28,6 +29,19 @@ import api from '../services/api'
 const { Title, Text } = Typography
 const { RangePicker } = DatePicker
 
+// Signed PnL cell: green for gains, red for losses, neutral for zero/absent.
+const pnlColumn = (title: string, dataIndex: string, percent = false) => ({
+  title,
+  dataIndex,
+  key: dataIndex,
+  render: (v: number | null) =>
+    v == null ? '-' : (
+      <Text style={v === 0 ? undefined : { color: v > 0 ? '#52c41a' : '#ff4d4f' }}>
+        {v > 0 ? '+' : ''}{v.toFixed(2)}{percent ? '%' : ''}
+      </Text>
+    ),
+})
+
 interface BacktestResult {
   id: string
   strategy_id: string
@@ -49,6 +63,8 @@ interface BacktestResult {
     winning_trades: number
     losing_trades: number
     win_rate_pct: number
+    skipped_orders?: number
+    warning?: string
   } | null
   equity_curve: { timestamp: string; equity: number }[] | null
   trade_log: any[] | null
@@ -255,50 +271,10 @@ export default function Backtests() {
       key: 'commission',
       render: (c: number) => c?.toFixed(4),
     },
-    {
-      title: 'Net PnL',
-      dataIndex: 'net_pnl',
-      key: 'net_pnl',
-      render: (v: number | null) =>
-        v == null ? '-' : (
-          <Text style={{ color: v >= 0 ? '#52c41a' : '#ff4d4f' }}>
-            {v >= 0 ? '+' : ''}{v.toFixed(2)}
-          </Text>
-        ),
-    },
-    {
-      title: 'Net PnL %',
-      dataIndex: 'net_pnl_pct',
-      key: 'net_pnl_pct',
-      render: (v: number | null) =>
-        v == null ? '-' : (
-          <Text style={{ color: v >= 0 ? '#52c41a' : '#ff4d4f' }}>
-            {v >= 0 ? '+' : ''}{v.toFixed(2)}%
-          </Text>
-        ),
-    },
-    {
-      title: 'Cumulative PnL',
-      dataIndex: 'cumulative_pnl',
-      key: 'cumulative_pnl',
-      render: (v: number | null) =>
-        v == null ? '-' : (
-          <Text style={{ color: v >= 0 ? '#52c41a' : '#ff4d4f' }}>
-            {v >= 0 ? '+' : ''}{v.toFixed(2)}
-          </Text>
-        ),
-    },
-    {
-      title: 'Cumulative PnL %',
-      dataIndex: 'cumulative_pnl_pct',
-      key: 'cumulative_pnl_pct',
-      render: (v: number | null) =>
-        v == null ? '-' : (
-          <Text style={{ color: v >= 0 ? '#52c41a' : '#ff4d4f' }}>
-            {v >= 0 ? '+' : ''}{v.toFixed(2)}%
-          </Text>
-        ),
-    },
+    pnlColumn('Net PnL', 'net_pnl'),
+    pnlColumn('Net PnL %', 'net_pnl_pct', true),
+    pnlColumn('Cumulative PnL', 'cumulative_pnl'),
+    pnlColumn('Cumulative PnL %', 'cumulative_pnl_pct', true),
   ]
 
   const detail: BacktestResult | null = backtestDetail || null
@@ -355,6 +331,17 @@ export default function Backtests() {
 
           {detail.status === 'completed' && detail.results && (
             <>
+              {(detail.results.skipped_orders ?? 0) > 0 && (
+                <Alert
+                  type="warning"
+                  showIcon
+                  style={{ marginBottom: 16 }}
+                  message={
+                    detail.results.warning ||
+                    `${detail.results.skipped_orders} order(s) were rejected for insufficient capital — results are unreliable. Increase initial capital.`
+                  }
+                />
+              )}
               {/* Metrics Cards */}
               <Row gutter={[16, 16]} style={{ marginBottom: 16 }}>
                 <Col xs={12} sm={6}>

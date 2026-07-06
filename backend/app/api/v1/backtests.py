@@ -9,7 +9,7 @@ from app.core.dependencies import get_current_user
 from app.models.backtest import Backtest
 from app.models.strategy import Strategy
 from app.models.user import User
-from app.schemas.backtest import BacktestCreate, BacktestResponse
+from app.schemas.backtest import BacktestCreate, BacktestResponse, BacktestSummary
 
 router = APIRouter()
 
@@ -46,7 +46,7 @@ async def create_backtest(
     return backtest
 
 
-@router.get("", response_model=list[BacktestResponse])
+@router.get("", response_model=list[BacktestSummary])
 async def list_backtests(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),

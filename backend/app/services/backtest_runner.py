@@ -185,6 +185,8 @@ class BTSupertrendStrategy(bt.Strategy):
 
     def __init__(self):
         self.trade_log = []
+        self.order_failures = []   # Margin/Rejected/Canceled orders — surfaced in results
+        self._closed_pnls = []     # broker-authoritative pnlcomm per closed trade, in close order
         self._prev_dir = None
         self._signal_dt = None  # bar datetime when signal fired (matches TradingView date)
 
@@ -233,6 +235,18 @@ class BTSupertrendStrategy(bt.Strategy):
                 "commission": order.executed.comm,
                 "datetime": self._signal_dt or self.data.datetime.datetime(0).isoformat(),
             })
+        elif order.status in [order.Margin, order.Rejected, order.Canceled]:
+            # A dropped order in an always-in-market strategy silently corrupts the
+            # whole run (position stops flipping) — record it so results can warn.
+            self.order_failures.append({
+                "status": order.getstatusname(),
+                "side": "buy" if order.isbuy() else "sell",
+                "datetime": self._signal_dt or self.data.datetime.datetime(0).isoformat(),
+            })
+
+    def notify_trade(self, trade):
+        if trade.isclosed:
+            self._closed_pnls.append(trade.pnlcomm)
 
 
 def _compute_supertrend_col(df: pd.DataFrame, period: int, multiplier: float) -> pd.Series:
@@ -351,7 +365,11 @@ async def load_ohlcv_dataframe(
 # Runner
 # ---------------------------------------------------------------------------
 
-def _annotate_trade_pnl(trade_log: list[dict], initial_capital: float) -> None:
+def _annotate_trade_pnl(
+    trade_log: list[dict],
+    initial_capital: float,
+    closed_pnls: list[float] | None = None,
+) -> None:
     """Annotate fills with realized PnL, TradingView-style.
 
     Walks the fill sequence reconstructing the position. A fill that reduces or
@@ -359,14 +377,23 @@ def _annotate_trade_pnl(trade_log: list[dict], initial_capital: float) -> None:
     net_pnl_pct (vs entry cost), and the running cumulative_pnl /
     cumulative_pnl_pct (vs initial capital). Opening fills carry only the
     cumulative columns so the table reads like TV's trade list.
+
+    `closed_pnls` is the broker's own pnlcomm per closed trade (from
+    notify_trade, in close order). When provided, full closes use those
+    authoritative values so the table cannot drift from broker accounting;
+    the walk's arithmetic remains the fallback for partial closes.
+
+    Fill sizes are normalised with abs(): strategies log order.executed.size,
+    which Backtrader makes negative for sells; direction comes from `side`.
     """
     pos_qty = 0.0        # signed position (+ long, - short)
     avg_price = 0.0
     entry_comm = 0.0
     cum_pnl = 0.0
+    closed_idx = 0
 
     for fill in trade_log:
-        qty = fill.get("size", 0.0) or 0.0
+        qty = abs(fill.get("size", 0.0) or 0.0)
         signed = qty if fill.get("side") == "buy" else -qty
         price = fill.get("price", 0.0) or 0.0
         comm = fill.get("commission", 0.0) or 0.0
@@ -376,19 +403,27 @@ def _annotate_trade_pnl(trade_log: list[dict], initial_capital: float) -> None:
         if pos_qty != 0 and (signed * pos_qty) < 0:
             close_qty = min(abs(signed), abs(pos_qty))
             direction = 1 if pos_qty > 0 else -1
-            gross = (price - avg_price) * close_qty * direction
             frac = close_qty / abs(pos_qty)
-            net = gross - entry_comm * frac - comm
+            # a fill larger than the position closes it and opens the leftover;
+            # split its commission pro-rata between the exit and the new entry
+            exit_comm = comm * (close_qty / abs(signed)) if signed else comm
+            gross = (price - avg_price) * close_qty * direction
+            net = gross - entry_comm * frac - exit_comm
+            remainder = signed + pos_qty
+            is_full_close = remainder == 0 or abs(signed) >= abs(pos_qty)
+            if is_full_close and closed_pnls and closed_idx < len(closed_pnls):
+                net = closed_pnls[closed_idx]
+                closed_idx += 1
             entry_cost = avg_price * close_qty
             fill["net_pnl"] = round(net, 2)
             fill["net_pnl_pct"] = round(100 * net / entry_cost, 2) if entry_cost else None
             cum_pnl += net
             entry_comm *= (1 - frac)
-            remainder = signed + pos_qty
-            if remainder != 0 and abs(signed) > abs(pos_qty):
-                # fill flipped through zero: leftover opens a new position here
+            if abs(signed) > abs(pos_qty):
+                # fill flipped through zero: leftover opens a new position here,
+                # carrying the entry share of this fill's commission
                 avg_price = price
-                entry_comm = 0.0
+                entry_comm = comm - exit_comm
             pos_qty = remainder
         else:
             # opening or adding to a position
@@ -498,7 +533,9 @@ def run_backtest_sync(
 
     # Extract results
     final_value = cerebro.broker.getvalue()
-    total_return = (final_value - initial_capital) / initial_capital * 100
+    total_return = (
+        (final_value - initial_capital) / initial_capital * 100 if initial_capital else 0.0
+    )
 
     # Sharpe ratio
     sharpe_analysis = strategy_instance.analyzers.sharpe.get_analysis()
@@ -534,6 +571,8 @@ def run_backtest_sync(
         df, strategy_instance.trade_log, initial_capital, commission
     )
 
+    order_failures = getattr(strategy_instance, "order_failures", [])
+
     results_dict = {
         "initial_capital": initial_capital,
         "final_value": round(final_value, 2),
@@ -545,10 +584,21 @@ def run_backtest_sync(
         "losing_trades": lost,
         "win_rate_pct": round(win_rate, 2),
         "commission": commission,
+        "skipped_orders": len(order_failures),
     }
+    if order_failures:
+        results_dict["warning"] = (
+            f"{len(order_failures)} order(s) were rejected "
+            f"({order_failures[0]['status']}, first at {order_failures[0]['datetime']}) — "
+            f"the position sizing exceeds available capital, so trades were silently "
+            f"skipped and these results are unreliable. Increase initial capital."
+        )
+        logger.warning(f"Backtest: {results_dict['warning']}")
 
     trade_log = strategy_instance.trade_log
-    _annotate_trade_pnl(trade_log, initial_capital)
+    _annotate_trade_pnl(
+        trade_log, initial_capital, getattr(strategy_instance, "_closed_pnls", None)
+    )
 
     return {
         "results": results_dict,

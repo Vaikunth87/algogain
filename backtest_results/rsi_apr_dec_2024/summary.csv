@@ -1,0 +1,5 @@
+timeframe,app_trades,return_pct,win_rate_pct,max_dd_pct,skipped_orders,tv_entries,matched,match_pct,avg_price_delta,max_price_delta,missed,extra_ours
+1d,2,-2.06,50.0,4.0,0,2,2,100.0%,0.0000,0.00,0,0
+1h,49,-4.74,48.98,7.2,0,48,48,100.0%,0.0000,0.00,0,1
+5m,530,3.0,66.04,2.06,0,527,524,99.4%,0.0000,0.00,3,6
+1m,2622,-1.09,66.48,4.25,0,2559,2509,98.0%,0.0000,0.00,50,113

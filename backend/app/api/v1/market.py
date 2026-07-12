@@ -157,6 +157,84 @@ async def get_ohlcv_status(
     }
 
 
+@router.get("/health")
+async def get_data_health(
+    exchange: str = Query(default="delta_exchange"),
+    pair: str = Query(...),
+    timeframes: str = Query(default="1m,5m,1h,1d"),
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Report archive completeness per timeframe: stored bars, expected bars,
+    and the gaps (missing spans) currently in the data."""
+    from app.services.data_ingestion import TIMEFRAME_SECONDS, find_gaps
+
+    out = []
+    for tf in [t.strip() for t in timeframes.split(",")]:
+        result = await db.execute(
+            select(
+                func.count().label("count"),
+                func.min(OHLCV.open_time).label("earliest"),
+                func.max(OHLCV.open_time).label("latest"),
+            ).where(
+                OHLCV.exchange == exchange,
+                OHLCV.trading_pair == pair,
+                OHLCV.timeframe == tf,
+            )
+        )
+        row = result.one()
+        if not row.count:
+            out.append({"timeframe": tf, "stored": 0, "gaps": []})
+            continue
+
+        tf_secs = TIMEFRAME_SECONDS.get(tf, 3600)
+        span = (row.latest - row.earliest).total_seconds()
+        expected = int(span / tf_secs) + 1
+        gaps = await find_gaps(db, exchange, pair, tf)
+        missing = expected - row.count
+
+        out.append({
+            "timeframe": tf,
+            "stored": row.count,
+            "expected": expected,
+            "missing": missing,
+            "completeness_pct": round(100 * row.count / expected, 3) if expected else 100.0,
+            "earliest": row.earliest.isoformat(),
+            "latest": row.latest.isoformat(),
+            "gap_count": len(gaps),
+            "gaps": [
+                {"after": a.isoformat(), "before": b.isoformat(),
+                 "missing_bars": int((b - a).total_seconds() / tf_secs) - 1}
+                for a, b in gaps[:20]
+            ],
+        })
+
+    return {"exchange": exchange, "pair": pair, "timeframes": out}
+
+
+@router.post("/sync")
+async def trigger_sync(
+    exchange: str = Query(default="delta_exchange"),
+    pairs: str = Query(default="BTCUSD"),
+    timeframes: str = Query(default="1m,5m,1h,1d"),
+    heal_gaps: bool = Query(default=True),
+    current_user: User = Depends(get_current_user),
+):
+    """Run the archive sync now (append new candles + heal gaps).
+
+    This is the same job Celery Beat runs nightly at 02:30 UTC.
+    """
+    from app.tasks.ingest import daily_sync
+
+    pair_list = [p.strip() for p in pairs.split(",")]
+    tf_list = [t.strip() for t in timeframes.split(",")]
+    task = daily_sync.delay(exchange, pair_list, tf_list, heal_gaps)
+    return {
+        "message": f"Archive sync started for {pair_list} @ {tf_list}",
+        "task_id": task.id,
+    }
+
+
 @router.post("/backfill")
 async def trigger_backfill(
     pair: str = Query(...),

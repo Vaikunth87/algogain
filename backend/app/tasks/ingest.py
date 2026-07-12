@@ -4,7 +4,7 @@ import asyncio
 import logging
 
 from app.tasks import celery_app
-from app.services.data_ingestion import ingest_candles, backfill_pair
+from app.services.data_ingestion import ingest_candles, backfill_pair, sync_pair
 
 logger = logging.getLogger(__name__)
 
@@ -13,6 +13,10 @@ DEFAULT_PAIRS = {
     "delta_exchange": ["BTCUSD", "ETHUSD"],
     "coindcx": ["BTCUSDT", "ETHUSDT"],
 }
+
+# Timeframes kept in the permanent archive. Delta only serves ~2.5 years of
+# history, so bars we do not capture age out of the API for good.
+ARCHIVE_TIMEFRAMES = ["1m", "5m", "1h", "1d"]
 
 
 def _run_async(coro):
@@ -42,6 +46,51 @@ def fetch_latest_candles(timeframe: str = "1h", exchange: str | None = None, pai
                 results[f"{exch}:{pair}"] = f"error: {str(e)}"
 
     return results
+
+
+@celery_app.task(name="ingest.daily_sync")
+def daily_sync(
+    exchange: str = "delta_exchange",
+    pairs: list[str] | None = None,
+    timeframes: list[str] | None = None,
+    heal_gaps: bool = True,
+):
+    """Nightly archive job: append new candles and heal any gaps.
+
+    Runs per (pair, timeframe): fetches everything newer than the last stored
+    bar, then scans for holes and refetches them. Delta Exchange retains only
+    ~2.5 years of history, so this is what turns that rolling window into a
+    permanent archive.
+    """
+    pairs = pairs or DEFAULT_PAIRS.get(exchange, [])
+    timeframes = timeframes or ARCHIVE_TIMEFRAMES
+    report: dict = {}
+
+    for pair in pairs:
+        for tf in timeframes:
+            key = f"{exchange}:{pair}:{tf}"
+            try:
+                result = _run_async(sync_pair(exchange, pair, tf, heal_gaps=heal_gaps))
+                report[key] = result
+                logger.info(
+                    f"Sync {key}: +{result['appended']} new, "
+                    f"{result['gaps_found']} gap(s) found, "
+                    f"{result['gaps_healed']} healed "
+                    f"(+{result['candles_from_gaps']} candles)"
+                )
+            except Exception as e:
+                logger.error(f"Sync failed for {key}: {e}")
+                report[key] = {"error": str(e)}
+
+    total_new = sum(r.get("appended", 0) for r in report.values() if isinstance(r, dict))
+    total_healed = sum(
+        r.get("candles_from_gaps", 0) for r in report.values() if isinstance(r, dict)
+    )
+    logger.info(
+        f"Daily sync complete: {total_new} new candles, "
+        f"{total_healed} recovered from gaps across {len(report)} series"
+    )
+    return report
 
 
 @celery_app.task(name="ingest.backfill_history")

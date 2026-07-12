@@ -192,6 +192,117 @@ async def ingest_candles(
     return total_ingested
 
 
+async def find_gaps(
+    db: AsyncSession,
+    exchange: str,
+    pair: str,
+    timeframe: str,
+    start_dt: datetime | None = None,
+    end_dt: datetime | None = None,
+    max_gaps: int = 200,
+) -> list[tuple[datetime, datetime]]:
+    """Find holes in stored candles: consecutive rows more than one bar apart.
+
+    Returns (gap_start, gap_end) pairs — the missing span between two stored
+    bars, exclusive of the bars themselves.
+    """
+    tf_seconds = TIMEFRAME_SECONDS.get(timeframe, 3600)
+    conditions = ["exchange = :exchange", "trading_pair = :pair", "timeframe = :tf"]
+    params: dict = {"exchange": exchange, "pair": pair, "tf": timeframe,
+                    "step": tf_seconds, "lim": max_gaps}
+    if start_dt is not None:
+        conditions.append("open_time >= :start")
+        params["start"] = start_dt
+    if end_dt is not None:
+        conditions.append("open_time <= :end")
+        params["end"] = end_dt
+    where = " AND ".join(conditions)
+
+    result = await db.execute(
+        text(f"""
+            SELECT prev_time, open_time FROM (
+                SELECT open_time,
+                       LAG(open_time) OVER (ORDER BY open_time) AS prev_time
+                FROM ohlcv
+                WHERE {where}
+            ) t
+            WHERE prev_time IS NOT NULL
+              AND open_time - prev_time > (:step * INTERVAL '1 second')
+            ORDER BY prev_time
+            LIMIT :lim
+        """),
+        params,
+    )
+    return [(row.prev_time, row.open_time) for row in result.fetchall()]
+
+
+async def sync_pair(
+    exchange: str,
+    pair: str,
+    timeframe: str,
+    heal_gaps: bool = True,
+    lookback_days: int | None = None,
+) -> dict:
+    """Append candles newer than the last stored bar, then heal any gaps.
+
+    This is the nightly-archive workhorse: Delta only retains ~2.5 years of
+    history, so anything we do not capture ages out of the API permanently.
+    Returns a per-pair report of what was appended and healed.
+    """
+    engine = create_async_engine(settings.DATABASE_URL, echo=False)
+    task_session = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
+    tf_seconds = TIMEFRAME_SECONDS.get(timeframe, 3600)
+    report = {"appended": 0, "gaps_found": 0, "gaps_healed": 0, "candles_from_gaps": 0}
+
+    try:
+        async with task_session() as db:
+            result = await db.execute(
+                text("""
+                    SELECT MAX(open_time) AS latest FROM ohlcv
+                    WHERE exchange = :exchange AND trading_pair = :pair AND timeframe = :tf
+                """),
+                {"exchange": exchange, "pair": pair, "tf": timeframe},
+            )
+            latest = result.scalar()
+
+        now = datetime.now(timezone.utc)
+        if latest is None:
+            # nothing stored yet: seed with the lookback window
+            start_dt = now - timedelta(days=lookback_days or 30)
+        else:
+            if latest.tzinfo is None:
+                latest = latest.replace(tzinfo=timezone.utc)
+            # re-fetch the last stored bar too: it may have been incomplete
+            start_dt = latest - timedelta(seconds=tf_seconds)
+
+        if start_dt < now:
+            report["appended"] = await ingest_candles(exchange, pair, timeframe, start_dt, now)
+
+        if heal_gaps:
+            async with task_session() as db:
+                gaps = await find_gaps(db, exchange, pair, timeframe)
+            report["gaps_found"] = len(gaps)
+            for gap_start, gap_end in gaps:
+                if gap_start.tzinfo is None:
+                    gap_start = gap_start.replace(tzinfo=timezone.utc)
+                if gap_end.tzinfo is None:
+                    gap_end = gap_end.replace(tzinfo=timezone.utc)
+                try:
+                    n = await ingest_candles(exchange, pair, timeframe, gap_start, gap_end)
+                    if n:
+                        report["gaps_healed"] += 1
+                        report["candles_from_gaps"] += n
+                except Exception as e:
+                    logger.error(
+                        f"Failed to heal gap {gap_start} -> {gap_end} "
+                        f"for {exchange}:{pair} {timeframe}: {e}"
+                    )
+    finally:
+        await engine.dispose()
+
+    return report
+
+
 async def backfill_pair(
     exchange: str,
     pair: str,

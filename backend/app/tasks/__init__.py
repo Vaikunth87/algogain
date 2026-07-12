@@ -1,4 +1,5 @@
 from celery import Celery
+from celery.schedules import crontab
 
 from app.config import get_settings
 
@@ -26,6 +27,13 @@ celery_app.conf.update(
             "task": "ingest.fetch_latest_candles",
             "schedule": 86400.0,
             "args": ("1d",),
+        },
+        # Nightly archive: append new candles across all archive timeframes and
+        # heal gaps. Delta only serves ~2.5 years of history, so anything not
+        # captured here ages out of the API permanently.
+        "daily-archive-sync": {
+            "task": "ingest.daily_sync",
+            "schedule": crontab(hour=2, minute=30),  # 02:30 UTC = 08:00 IST
         },
     },
 )

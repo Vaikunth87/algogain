@@ -79,9 +79,10 @@ def run_backtest(self, backtest_id: str):
                 # For indicator strategies, fetch warmup candles so the indicator is
                 # pre-stabilized before the backtest range — matches TradingView.
                 actual_start_date = None
-                if strategy.strategy_type in ("supertrend", "bollinger"):
+                _DEFAULT_PERIOD = {"supertrend": 10, "bollinger": 20, "rsi": 14}
+                if strategy.strategy_type in _DEFAULT_PERIOD:
                     period = strategy.config.get(
-                        "period", 20 if strategy.strategy_type == "bollinger" else 10
+                        "period", _DEFAULT_PERIOD[strategy.strategy_type]
                     )
                     tf_secs = _TF_SECONDS.get(timeframe, 3600)
                     warmup_bars = period * 10  # 10× period gives a well-settled ATR

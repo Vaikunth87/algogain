@@ -46,6 +46,18 @@ STRATEGY_TEMPLATES = {
             "side": "buy",
         },
     },
+    "rsi": {
+        "name": "RSI",
+        "description": "TradingView-style RSI Strategy: long when RSI crosses above oversold, short when it crosses below overbought (always-in-market)",
+        "default_config": {
+            "period": 14,
+            "oversold": 30,
+            "overbought": 70,
+            "order_amount": 1.0,
+            "order_value": 0.0,
+            "size_pct": 0.0,
+        },
+    },
     "bollinger": {
         "name": "Bollinger Bands",
         "description": "TradingView-style Bollinger Bands: stop entries at the band on close crossing back inside (BB 20/2, always-in-market)",

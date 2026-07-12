@@ -334,6 +334,96 @@ class BTBollingerStrategy(bt.Strategy):
             self._closed_pnls.append(trade.pnlcomm)
 
 
+class BTRSIData(bt.feeds.PandasData):
+    """PandasData feed with precomputed RSI cross flags."""
+    lines = ("rsi_cross_up", "rsi_cross_dn")
+    params = (("rsi_cross_up", -1), ("rsi_cross_dn", -1))
+
+
+class BTRSIStrategy(bt.Strategy):
+    """Mirrors TradingView's built-in RSI Strategy (length 14, 30/70).
+
+    RSI crossing OVER the oversold level (30) enters long; RSI crossing UNDER
+    the overbought level (70) enters short. Market orders, so the fill lands on
+    the next bar's open (TradingView's default). Entries reverse the position.
+
+    Sizing priority mirrors the other strategies: size_pct > order_value >
+    order_amount. TradingView's BTCUSD.P export uses fixed qty 1, commission 0.
+    """
+
+    params = (
+        ("order_amount", 1.0),
+        ("order_value", 0.0),
+        ("size_pct", 0.0),
+    )
+
+    def __init__(self):
+        self.trade_log = []
+        self.order_failures = []
+        self._closed_pnls = []
+
+    def _size(self):
+        price = self.data.close[0]
+        if price <= 0:
+            return self.p.order_amount
+        if self.p.size_pct > 0:
+            return (self.p.size_pct / 100.0) * self.broker.getvalue() / price
+        if self.p.order_value > 0:
+            return self.p.order_value / price
+        return self.p.order_amount
+
+    def next(self):
+        if self.data.rsi_cross_up[0] == 1.0 and self.position.size <= 0:
+            if self.position.size < 0:
+                self.close()
+            self.buy(size=self._size())
+        elif self.data.rsi_cross_dn[0] == 1.0 and self.position.size >= 0:
+            if self.position.size > 0:
+                self.close()
+            self.sell(size=self._size())
+
+    def notify_order(self, order):
+        # timestamps are the FILL bar, matching TradingView's trade list
+        if order.status in [order.Completed]:
+            self.trade_log.append({
+                "side": "buy" if order.isbuy() else "sell",
+                "price": order.executed.price,
+                "size": abs(order.executed.size),
+                "cost": abs(order.executed.value),
+                "commission": order.executed.comm,
+                "datetime": self.data.datetime.datetime(0).isoformat(),
+            })
+        elif order.status in [order.Margin, order.Rejected, order.Canceled]:
+            self.order_failures.append({
+                "status": order.getstatusname(),
+                "side": "buy" if order.isbuy() else "sell",
+                "datetime": self.data.datetime.datetime(0).isoformat(),
+            })
+
+    def notify_trade(self, trade):
+        if trade.isclosed:
+            self._closed_pnls.append(trade.pnlcomm)
+
+
+def _compute_rsi_cols(df: pd.DataFrame, length: int, oversold: float,
+                      overbought: float) -> pd.DataFrame:
+    """Add RSI cross flags. Wilder (RMA) smoothing, matching Pine's ta.rsi."""
+    delta = df["close"].diff()
+    gain = delta.clip(lower=0)
+    loss = (-delta).clip(lower=0)
+    avg_gain = gain.ewm(alpha=1 / length, adjust=False, min_periods=length).mean()
+    avg_loss = loss.ewm(alpha=1 / length, adjust=False, min_periods=length).mean()
+    rs = avg_gain / avg_loss
+    rsi = 100 - 100 / (1 + rs)
+    rsi = rsi.where(avg_loss != 0, 100.0)
+    cross_up = (rsi > oversold) & (rsi.shift(1) <= oversold)
+    cross_dn = (rsi < overbought) & (rsi.shift(1) >= overbought)
+    df["rsi_cross_up"] = cross_up.astype(float)
+    df["rsi_cross_dn"] = cross_dn.astype(float)
+    df.loc[rsi.isna(), ["rsi_cross_up", "rsi_cross_dn"]] = 0.0
+    return df
+
+
 def _compute_bollinger_cols(df: pd.DataFrame, length: int, mult: float) -> pd.DataFrame:
     """Add bb_upper/bb_lower band levels and next-bar cross flags to df.
 
@@ -413,6 +503,7 @@ STRATEGY_MAP = {
     "market_making": BTMarketMakingStrategy,
     "supertrend": BTSupertrendStrategy,
     "bollinger": BTBollingerStrategy,
+    "rsi": BTRSIStrategy,
 }
 
 
@@ -576,7 +667,7 @@ def _map_config_to_bt_params(strategy_type: str, config: dict) -> dict:
             "order_value": float(config.get("order_value", 0.0)),
             "size_pct": float(config.get("size_pct", 0.0)),
         }
-    elif strategy_type == "bollinger":
+    elif strategy_type in ("bollinger", "rsi"):
         return {
             "order_amount": config.get("order_amount", 1.0),
             "order_value": float(config.get("order_value", 0.0)),
@@ -615,6 +706,15 @@ def run_backtest_sync(
             start_tz = actual_start_date if actual_start_date.tzinfo else actual_start_date.replace(tzinfo=timezone.utc)
             df_st = df_st[df_st.index >= start_tz]
         data = BTSupertrendData(dataname=df_st)
+    elif strategy_type == "rsi":
+        length = int(strategy_config.get("period", 14))
+        oversold = float(strategy_config.get("oversold", 30))
+        overbought = float(strategy_config.get("overbought", 70))
+        df_rsi = _compute_rsi_cols(df.copy(), length, oversold, overbought)
+        if actual_start_date is not None:
+            start_tz = actual_start_date if actual_start_date.tzinfo else actual_start_date.replace(tzinfo=timezone.utc)
+            df_rsi = df_rsi[df_rsi.index >= start_tz]
+        data = BTRSIData(dataname=df_rsi)
     elif strategy_type == "bollinger":
         length = int(strategy_config.get("period", 20))
         multiplier = float(strategy_config.get("multiplier", 2.0))

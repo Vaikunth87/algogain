@@ -332,6 +332,28 @@ export default function StrategyBuilder() {
                 </>
               )}
 
+              {/* RSI config */}
+              {strategyType === 'rsi' && (
+                <>
+                  <Form.Item name={['config', 'period']} label="RSI Length" initialValue={14}>
+                    <InputNumber min={2} max={100} style={{ width: '100%' }} />
+                  </Form.Item>
+                  <Form.Item name={['config', 'oversold']} label="Oversold" initialValue={30}>
+                    <InputNumber min={1} max={49} style={{ width: '100%' }} />
+                  </Form.Item>
+                  <Form.Item name={['config', 'overbought']} label="Overbought" initialValue={70}>
+                    <InputNumber min={51} max={99} style={{ width: '100%' }} />
+                  </Form.Item>
+                  <Form.Item
+                    name={['config', 'order_amount']}
+                    label="Position Size (BTC) — TradingView's export uses 1"
+                    initialValue={1}
+                  >
+                    <InputNumber min={0.001} step={0.1} style={{ width: '100%' }} />
+                  </Form.Item>
+                </>
+              )}
+
               {/* Custom Script */}
               {strategyType === 'custom_script' && (
                 <Text type="secondary">

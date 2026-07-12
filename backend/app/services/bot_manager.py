@@ -26,6 +26,7 @@ from app.services.strategies.custom_script import CustomScriptStrategy
 from app.services.strategies.dca import DCAStrategy
 from app.services.strategies.grid import GridStrategy
 from app.services.strategies.market_making import MarketMakingStrategy
+from app.services.strategies.rsi import RSIStrategy
 from app.services.strategies.supertrend import SupertrendStrategy
 
 logger = logging.getLogger(__name__)
@@ -36,6 +37,7 @@ STRATEGY_CLASSES: dict[str, type[BaseStrategy]] = {
     "market_making": MarketMakingStrategy,
     "supertrend": SupertrendStrategy,
     "bollinger": BollingerStrategy,
+    "rsi": RSIStrategy,
 }
 
 # Maximum concurrent running strategies

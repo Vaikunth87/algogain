@@ -21,6 +21,7 @@ from app.config import get_settings
 from app.services.exchange.delta_trading import DeltaTradingClient
 from app.services.exchange.coindcx_trading import CoinDCXTradingClient
 from app.services.strategies.base import BaseStrategy
+from app.services.strategies.bollinger import BollingerStrategy
 from app.services.strategies.custom_script import CustomScriptStrategy
 from app.services.strategies.dca import DCAStrategy
 from app.services.strategies.grid import GridStrategy
@@ -34,6 +35,7 @@ STRATEGY_CLASSES: dict[str, type[BaseStrategy]] = {
     "grid": GridStrategy,
     "market_making": MarketMakingStrategy,
     "supertrend": SupertrendStrategy,
+    "bollinger": BollingerStrategy,
 }
 
 # Maximum concurrent running strategies

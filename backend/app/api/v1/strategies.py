@@ -46,6 +46,17 @@ STRATEGY_TEMPLATES = {
             "side": "buy",
         },
     },
+    "bollinger": {
+        "name": "Bollinger Bands",
+        "description": "TradingView-style Bollinger Bands: stop entries at the band on close crossing back inside (BB 20/2, always-in-market)",
+        "default_config": {
+            "period": 20,
+            "multiplier": 2.0,
+            "order_amount": 1.0,
+            "order_value": 0.0,
+            "size_pct": 0.0,
+        },
+    },
     "supertrend": {
         "name": "Supertrend",
         "description": "Trend-following strategy using the Supertrend indicator (ATR-based)",

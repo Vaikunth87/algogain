@@ -313,6 +313,25 @@ export default function StrategyBuilder() {
                 </>
               )}
 
+              {/* Bollinger Bands config */}
+              {strategyType === 'bollinger' && (
+                <>
+                  <Form.Item name={['config', 'period']} label="BB Length (SMA period)" initialValue={20}>
+                    <InputNumber min={2} max={200} style={{ width: '100%' }} />
+                  </Form.Item>
+                  <Form.Item name={['config', 'multiplier']} label="Std Dev Multiplier" initialValue={2.0}>
+                    <InputNumber min={0.5} max={10} step={0.5} style={{ width: '100%' }} />
+                  </Form.Item>
+                  <Form.Item
+                    name={['config', 'order_amount']}
+                    label="Position Size (BTC) — TradingView's export uses 1"
+                    initialValue={1}
+                  >
+                    <InputNumber min={0.001} step={0.1} style={{ width: '100%' }} />
+                  </Form.Item>
+                </>
+              )}
+
               {/* Custom Script */}
               {strategyType === 'custom_script' && (
                 <Text type="secondary">

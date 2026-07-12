@@ -93,36 +93,7 @@ class SupertrendStrategy(BaseStrategy):
         self._prev_direction: int | None = None
         self._position_size: float = 0.0  # signed: + long, - short
 
-    async def _equity_usd(self) -> float | None:
-        """Total USD-stable wallet balance, or None if unavailable."""
-        try:
-            balances = await self.client.get_balances()
-            rows = balances.get("result", []) if isinstance(balances, dict) else []
-            total = 0.0
-            for row in rows:
-                symbol = str(
-                    row.get("asset_symbol") or row.get("currency") or row.get("asset") or ""
-                ).upper()
-                if symbol in ("USD", "USDT", "USDC"):
-                    total += float(row.get("balance") or row.get("available_balance") or 0)
-            return total if total > 0 else None
-        except Exception as e:
-            logger.warning(f"Strategy {self.strategy_id}: balance fetch failed: {e}")
-            return None
-
-    async def _entry_size(self, price: float) -> float:
-        if price and price > 0:
-            if self.size_pct > 0:
-                equity = await self._equity_usd()
-                if equity:
-                    return (self.size_pct / 100.0) * equity / price
-                logger.warning(
-                    f"Strategy {self.strategy_id}: size_pct={self.size_pct} configured but "
-                    f"equity unavailable — falling back to order_value/order_amount"
-                )
-            if self.order_value > 0:
-                return self.order_value / price
-        return self.order_amount
+    # sizing helpers (_entry_size / _equity_usd) are inherited from BaseStrategy
 
     async def on_tick(self):
         price = await self.get_last_price()

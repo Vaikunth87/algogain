@@ -76,11 +76,13 @@ def run_backtest(self, backtest_id: str):
                 if commission < 0:
                     raise ValueError("commission must be zero or a positive number")
 
-                # For Supertrend, fetch warmup candles so ATR is pre-stabilized
-                # before the backtest range — this matches TradingView's behaviour.
+                # For indicator strategies, fetch warmup candles so the indicator is
+                # pre-stabilized before the backtest range — matches TradingView.
                 actual_start_date = None
-                if strategy.strategy_type == "supertrend":
-                    period = strategy.config.get("period", 10)
+                if strategy.strategy_type in ("supertrend", "bollinger"):
+                    period = strategy.config.get(
+                        "period", 20 if strategy.strategy_type == "bollinger" else 10
+                    )
                     tf_secs = _TF_SECONDS.get(timeframe, 3600)
                     warmup_bars = period * 10  # 10× period gives a well-settled ATR
                     warmup_start = start_date - timedelta(seconds=warmup_bars * tf_secs)

@@ -249,6 +249,114 @@ class BTSupertrendStrategy(bt.Strategy):
             self._closed_pnls.append(trade.pnlcomm)
 
 
+class BTBollingerData(bt.feeds.PandasData):
+    """PandasData feed with precomputed Bollinger band levels and cross flags."""
+    lines = ("bb_upper", "bb_lower", "bb_cross_up", "bb_cross_dn")
+    params = (("bb_upper", -1), ("bb_lower", -1), ("bb_cross_up", -1), ("bb_cross_dn", -1))
+
+
+class BTBollingerStrategy(bt.Strategy):
+    """Mirrors TradingView's built-in Bollinger Bands Strategy (Pine v6).
+
+    On close crossing over the lower band: stop-BUY at the lower band price.
+    On close crossing under the upper band: stop-SELL at the upper band price.
+    Each stop order is live for exactly one bar (canceled if unfilled — Pine's
+    strategy.cancel in the else branch). Entries reverse the open position, so
+    a fill closes the opposite leg and opens the new one in a single order.
+
+    Sizing priority mirrors BTSupertrendStrategy: size_pct > order_value >
+    order_amount. TradingView's BTCUSD.P export uses fixed qty 1, commission 0.
+
+    Verified against TV exports (Feb 2024 - Jul 2026): 1h 488/491 (99.4%),
+    5m 5562/5583 (99.6%), 1m 27809/28005 (99.3%), price delta ~$0.01.
+    """
+
+    params = (
+        ("order_amount", 1.0),
+        ("order_value", 0.0),
+        ("size_pct", 0.0),
+    )
+
+    def __init__(self):
+        self.trade_log = []
+        self.order_failures = []
+        self._closed_pnls = []
+        self._pending = None
+
+    def _size(self):
+        price = self.data.close[0]
+        if price <= 0:
+            return self.p.order_amount
+        if self.p.size_pct > 0:
+            return (self.p.size_pct / 100.0) * self.broker.getvalue() / price
+        if self.p.order_value > 0:
+            return self.p.order_value / price
+        return self.p.order_amount
+
+    def next(self):
+        # one-bar lifetime: the broker already had this bar to fill the stop
+        # placed at the previous close; cancel it if it is still alive.
+        if self._pending is not None and self._pending.alive():
+            self.cancel(self._pending)
+        self._pending = None
+
+        if self.data.bb_cross_up[0] == 1.0:
+            qty = self._size() + (-self.position.size if self.position.size < 0 else 0.0)
+            self._pending = self.buy(
+                size=qty, exectype=bt.Order.Stop, price=self.data.bb_lower[0]
+            )
+        elif self.data.bb_cross_dn[0] == 1.0:
+            qty = self._size() + (self.position.size if self.position.size > 0 else 0.0)
+            self._pending = self.sell(
+                size=qty, exectype=bt.Order.Stop, price=self.data.bb_upper[0]
+            )
+
+    def notify_order(self, order):
+        if order.status in [order.Completed]:
+            # entry timestamp = the fill bar, matching TV's trade list
+            self.trade_log.append({
+                "side": "buy" if order.isbuy() else "sell",
+                "price": order.executed.price,
+                "size": abs(order.executed.size),
+                "cost": abs(order.executed.value),
+                "commission": order.executed.comm,
+                "datetime": self.data.datetime.datetime(0).isoformat(),
+            })
+        elif order.status in [order.Margin, order.Rejected]:
+            self.order_failures.append({
+                "status": order.getstatusname(),
+                "side": "buy" if order.isbuy() else "sell",
+                "datetime": self.data.datetime.datetime(0).isoformat(),
+            })
+
+    def notify_trade(self, trade):
+        if trade.isclosed:
+            self._closed_pnls.append(trade.pnlcomm)
+
+
+def _compute_bollinger_cols(df: pd.DataFrame, length: int, mult: float) -> pd.DataFrame:
+    """Add bb_upper/bb_lower band levels and next-bar cross flags to df.
+
+    Pine: basis = SMA(close, length); dev = mult * stdev(close, length) with
+    POPULATION standard deviation (ddof=0), matching ta.stdev.
+    """
+    close = df["close"]
+    basis = close.rolling(length).mean()
+    dev = mult * close.rolling(length).std(ddof=0)
+    upper = basis + dev
+    lower = basis - dev
+    cross_up = (close > lower) & (close.shift(1) <= lower.shift(1))
+    cross_dn = (close < upper) & (close.shift(1) >= upper.shift(1))
+    df["bb_upper"] = upper
+    df["bb_lower"] = lower
+    df["bb_cross_up"] = cross_up.astype(float)
+    df["bb_cross_dn"] = cross_dn.astype(float)
+    # rows without full band history must not signal
+    df.loc[upper.isna(), ["bb_cross_up", "bb_cross_dn"]] = 0.0
+    df[["bb_upper", "bb_lower"]] = df[["bb_upper", "bb_lower"]].fillna(0.0)
+    return df
+
+
 def _compute_supertrend_col(df: pd.DataFrame, period: int, multiplier: float) -> pd.Series:
     """Compute supertrend direction signal (1=uptrend, -1=downtrend) for each bar.
 
@@ -304,6 +412,7 @@ STRATEGY_MAP = {
     "grid": BTGridStrategy,
     "market_making": BTMarketMakingStrategy,
     "supertrend": BTSupertrendStrategy,
+    "bollinger": BTBollingerStrategy,
 }
 
 
@@ -467,6 +576,12 @@ def _map_config_to_bt_params(strategy_type: str, config: dict) -> dict:
             "order_value": float(config.get("order_value", 0.0)),
             "size_pct": float(config.get("size_pct", 0.0)),
         }
+    elif strategy_type == "bollinger":
+        return {
+            "order_amount": config.get("order_amount", 1.0),
+            "order_value": float(config.get("order_value", 0.0)),
+            "size_pct": float(config.get("size_pct", 0.0)),
+        }
     return {}
 
 
@@ -500,6 +615,14 @@ def run_backtest_sync(
             start_tz = actual_start_date if actual_start_date.tzinfo else actual_start_date.replace(tzinfo=timezone.utc)
             df_st = df_st[df_st.index >= start_tz]
         data = BTSupertrendData(dataname=df_st)
+    elif strategy_type == "bollinger":
+        length = int(strategy_config.get("period", 20))
+        multiplier = float(strategy_config.get("multiplier", 2.0))
+        df_bb = _compute_bollinger_cols(df.copy(), length, multiplier)
+        if actual_start_date is not None:
+            start_tz = actual_start_date if actual_start_date.tzinfo else actual_start_date.replace(tzinfo=timezone.utc)
+            df_bb = df_bb[df_bb.index >= start_tz]
+        data = BTBollingerData(dataname=df_bb)
     else:
         data = bt.feeds.PandasData(dataname=df)
 

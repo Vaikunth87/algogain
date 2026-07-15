@@ -29,9 +29,17 @@ class Settings(BaseSettings):
     # CoinDCX
     COINDCX_BASE_URL: str = "https://api.coindcx.com"
 
+    # Admin accounts (comma-separated emails) that see the internal testing
+    # dashboard. Promoted to is_admin on startup.
+    ADMIN_EMAILS: str = "bacchhu@gmail.com,prash.vij@gmail.com"
+
     @property
     def cors_origins_list(self) -> list[str]:
         return [origin.strip() for origin in self.CORS_ORIGINS.split(",")]
+
+    @property
+    def admin_emails_list(self) -> list[str]:
+        return [e.strip().lower() for e in self.ADMIN_EMAILS.split(",") if e.strip()]
 
     model_config = {"env_file": ".env", "extra": "ignore"}
 

@@ -15,8 +15,39 @@ settings = get_settings()
 
 
 @asynccontextmanager
+async def _ensure_admin_setup():
+    """Idempotent: add the is_admin column if missing and promote admin emails.
+
+    Runs on startup so the flag exists without a separate migration step.
+    """
+    from sqlalchemy import text
+    from sqlalchemy.ext.asyncio import create_async_engine
+    from app.config import get_settings
+
+    cfg = get_settings()
+    engine = create_async_engine(cfg.DATABASE_URL, echo=False)
+    try:
+        async with engine.begin() as conn:
+            await conn.execute(text(
+                "ALTER TABLE users ADD COLUMN IF NOT EXISTS is_admin "
+                "BOOLEAN NOT NULL DEFAULT false"
+            ))
+            emails = cfg.admin_emails_list
+            if emails:
+                await conn.execute(
+                    text("UPDATE users SET is_admin = true WHERE lower(email) = ANY(:emails)"),
+                    {"emails": emails},
+                )
+        logging.getLogger("algogain").info(f"Admin setup ok; admins: {cfg.admin_emails_list}")
+    except Exception as e:
+        logging.getLogger("algogain").error(f"Admin setup failed: {e}")
+    finally:
+        await engine.dispose()
+
+
 async def lifespan(app: FastAPI):
     import asyncio
+    await _ensure_admin_setup()
     hb_listener = asyncio.create_task(bot_manager.start_hb_event_listener(), name="hb-event-listener")
     yield
     hb_listener.cancel()

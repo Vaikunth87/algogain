@@ -14,72 +14,49 @@ from app.services.bot_manager import bot_manager
 settings = get_settings()
 
 
-@asynccontextmanager
+MIGRATION_VERSION = "asyncpg-v2"
+
+
 async def _ensure_admin_setup() -> str | None:
     """Idempotent: add the is_admin column if missing and promote admin emails.
 
-    Returns None on success, or an error string. Runs on startup so the flag
-    exists without a separate migration step, bounded so it can never hang the
-    app during a rolling deploy.
-
-    DDL is run on an AUTOCOMMIT engine via exec_driver_sql (raw, unprepared) —
-    asyncpg rejects ALTER/SET through the normal prepared-statement path. The
-    admin UPDATE is a plain DML statement, so it uses the normal bound path.
+    Uses raw asyncpg (already a dependency) — conn.execute runs plain SQL with
+    no SQLAlchemy async context-manager or prepared-statement ambiguity, which
+    the engine/session variants kept tripping on.
     """
-    import asyncio
-    from sqlalchemy import bindparam, text
-    from sqlalchemy.ext.asyncio import create_async_engine, async_sessionmaker, AsyncSession
+    import asyncpg
     from app.config import get_settings
 
     cfg = get_settings()
     log = logging.getLogger("algogain")
+    dsn = cfg.DATABASE_URL.replace("postgresql+asyncpg://", "postgresql://")
 
-    # Mirror the session pattern used throughout the codebase (data_ingestion.py).
-    engine = create_async_engine(cfg.DATABASE_URL, echo=False)
-    Session = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
-    last_err: str | None = None
     try:
-        # 1) add the column, retrying past transient locks during a rolling deploy
-        column_ok = False
-        for attempt in range(6):
-            try:
-                async with Session() as db:
-                    await db.execute(text(
-                        "ALTER TABLE users ADD COLUMN IF NOT EXISTS is_admin "
-                        "BOOLEAN NOT NULL DEFAULT false"
-                    ))
-                    await db.commit()
-                column_ok = True
-                break
-            except Exception as e:
-                last_err = str(e)
-                log.warning(f"is_admin column add attempt {attempt + 1} failed: {e}")
-                await asyncio.sleep(2)
+        conn = await asyncpg.connect(dsn, timeout=10)
+    except Exception as e:
+        return f"connect failed: {type(e).__name__}: {e}"
 
-        if not column_ok:
-            log.error(f"is_admin column not added after retries: {last_err}")
-            return last_err or "column add failed"
-
-        # 2) promote admin emails (separate transaction; a failure here can't
-        #    roll back the committed column)
+    try:
+        await conn.execute(
+            "ALTER TABLE users ADD COLUMN IF NOT EXISTS is_admin "
+            "BOOLEAN NOT NULL DEFAULT false"
+        )
         emails = cfg.admin_emails_list
         if emails:
-            try:
-                stmt = text(
-                    "UPDATE users SET is_admin = true WHERE lower(email) IN :emails"
-                ).bindparams(bindparam("emails", expanding=True))
-                async with Session() as db:
-                    await db.execute(stmt, {"emails": emails})
-                    await db.commit()
-                log.info(f"Admin setup ok; admins: {emails}")
-            except Exception as e:
-                log.error(f"Admin promotion failed (column exists): {e}")
-                return f"promotion failed: {e}"
+            await conn.execute(
+                "UPDATE users SET is_admin = true WHERE lower(email) = ANY($1::text[])",
+                emails,
+            )
+        log.info(f"Admin setup ok ({MIGRATION_VERSION}); admins: {emails}")
         return None
+    except Exception as e:
+        log.error(f"Admin setup failed: {type(e).__name__}: {e}")
+        return f"{type(e).__name__}: {e}"
     finally:
-        await engine.dispose()
+        await conn.close()
 
 
+@asynccontextmanager
 async def lifespan(app: FastAPI):
     import asyncio
     # Never let startup work block readiness — run it bounded and non-fatal.
@@ -229,6 +206,7 @@ async def ensure_admin_column():
     except Exception as e:
         return {"is_admin_column": "unknown", "error": f"status check: {e}", "setup_error": err}
     return {
+        "migration_version": MIGRATION_VERSION,
         "is_admin_column": "present" if present else "MISSING",
         "admins": admins,
         "setup_error": err,

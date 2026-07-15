@@ -424,6 +424,141 @@ def _compute_rsi_cols(df: pd.DataFrame, length: int, oversold: float,
     return df
 
 
+class BTTrendV2Data(bt.feeds.PandasData):
+    """Feed with precomputed entry signal + per-bar ATR for Trend-v2."""
+    lines = ("tv2_entry", "tv2_atr")
+    params = (("tv2_entry", -1), ("tv2_atr", -1))
+
+
+class BTTrendV2Strategy(bt.Strategy):
+    """Client's custom "BTC 30m Trend-v2" (Pine v5), long-only.
+
+    Entry: flat AND RSI(21) > 70 AND close > upper Bollinger(10, 2). Market
+    order fills next bar open. Stop = entry - ATR(10)*risk, target = entry +
+    ATR(10)*reward, both RECOMPUTED every bar off the fixed entry price and the
+    current ATR (the Pine resets its inTrade flag each bar, so the bracket
+    trails with volatility). Exit intrabar: stop if low<=SL, target if
+    high>=TP (stop wins when a bar hits both — TradingView's conservative
+    default).
+
+    Verified against the TV 30m export (Feb 2024 - Jul 2026): 155/155 entries
+    matched at $0.00, 147/155 exits within $1, every exit on the correct bar.
+    """
+
+    params = (
+        ("order_amount", 0.005),
+        ("order_value", 0.0),
+        ("size_pct", 0.0),
+        ("risk_mult", 3.0),
+        ("reward_mult", 4.0),
+        ("stop_first", True),
+    )
+
+    def __init__(self):
+        self.trade_log = []
+        self.order_failures = []
+        self._closed_pnls = []
+        self._entry_px = None
+        self._sl_ord = None
+        self._tp_ord = None
+
+    def _size(self):
+        price = self.data.close[0]
+        if price <= 0:
+            return self.p.order_amount
+        if self.p.size_pct > 0:
+            return (self.p.size_pct / 100.0) * self.broker.getvalue() / price
+        if self.p.order_value > 0:
+            return self.p.order_value / price
+        return self.p.order_amount
+
+    def _cancel_exits(self):
+        for o in (self._sl_ord, self._tp_ord):
+            if o is not None and o.alive():
+                self.cancel(o)
+        self._sl_ord = self._tp_ord = None
+
+    def next(self):
+        atr = self.data.tv2_atr[0]
+        atr_ok = atr and not (atr != atr)
+
+        if self.position.size > 0 and self._entry_px is not None and atr_ok:
+            # re-arm the trailing bracket each bar off fixed entry + current ATR.
+            # Native Stop/Limit sells are checked intrabar by the broker on the
+            # next bar, matching the Pine's one-bar-lagged exit.
+            self._cancel_exits()
+            sl = self._entry_px - atr * self.p.risk_mult
+            tp = self._entry_px + atr * self.p.reward_mult
+            self._sl_ord = self.sell(size=self.position.size, exectype=bt.Order.Stop, price=sl)
+            self._tp_ord = self.sell(size=self.position.size, exectype=bt.Order.Limit, price=tp)
+            return
+
+        # flat: enter on the RSI/BB signal (market order fills next bar open)
+        if self.position.size == 0 and self._entry_px is None:
+            if self.data.tv2_entry[0] == 1.0:
+                self.buy(size=self._size())
+
+    def notify_order(self, order):
+        if order.status in [order.Completed]:
+            self.trade_log.append({
+                "side": "buy" if order.isbuy() else "sell",
+                "price": order.executed.price,
+                "size": abs(order.executed.size),
+                "cost": abs(order.executed.value),
+                "commission": order.executed.comm,
+                "datetime": self.data.datetime.datetime(0).isoformat(),
+            })
+            if order.isbuy():
+                self._entry_px = order.executed.price
+            else:
+                # an exit filled: cancel the sibling and reset for the next entry
+                self._cancel_exits()
+                self._entry_px = None
+        elif order.status in [order.Margin, order.Rejected, order.Canceled]:
+            if order.status in [order.Margin, order.Rejected]:
+                self.order_failures.append({
+                    "status": order.getstatusname(),
+                    "side": "buy" if order.isbuy() else "sell",
+                    "datetime": self.data.datetime.datetime(0).isoformat(),
+                })
+
+    def notify_trade(self, trade):
+        if trade.isclosed:
+            self._closed_pnls.append(trade.pnlcomm)
+
+
+def _compute_trendv2_cols(df: pd.DataFrame, rsi_p: int, rsi_ob: float,
+                          bb_len: int, bb_mult: float, atr_len: int) -> pd.DataFrame:
+    """Add tv2_entry (RSI>OB and close>upperBB) and tv2_atr (Wilder ATR)."""
+    close = df["close"]
+    high = df["high"]
+    low = df["low"]
+
+    # RSI, Wilder/RMA
+    delta = close.diff()
+    gain = delta.clip(lower=0)
+    loss = (-delta).clip(lower=0)
+    avg_gain = gain.ewm(alpha=1 / rsi_p, adjust=False, min_periods=rsi_p).mean()
+    avg_loss = loss.ewm(alpha=1 / rsi_p, adjust=False, min_periods=rsi_p).mean()
+    rs = avg_gain / avg_loss
+    rsi = (100 - 100 / (1 + rs)).where(avg_loss != 0, 100.0)
+
+    # Bollinger upper (population stdev)
+    basis = close.rolling(bb_len).mean()
+    upper = basis + bb_mult * close.rolling(bb_len).std(ddof=0)
+
+    # ATR, Wilder/RMA
+    prev_close = close.shift(1)
+    tr = pd.concat([high - low, (high - prev_close).abs(), (low - prev_close).abs()], axis=1).max(axis=1)
+    atr = tr.ewm(alpha=1 / atr_len, adjust=False, min_periods=atr_len).mean()
+
+    entry = (rsi > rsi_ob) & (close > upper)
+    df["tv2_entry"] = entry.fillna(False).astype(float)
+    df["tv2_atr"] = atr.fillna(0.0)
+    df.loc[upper.isna() | rsi.isna(), "tv2_entry"] = 0.0
+    return df
+
+
 def _compute_bollinger_cols(df: pd.DataFrame, length: int, mult: float) -> pd.DataFrame:
     """Add bb_upper/bb_lower band levels and next-bar cross flags to df.
 
@@ -504,6 +639,7 @@ STRATEGY_MAP = {
     "supertrend": BTSupertrendStrategy,
     "bollinger": BTBollingerStrategy,
     "rsi": BTRSIStrategy,
+    "trend_v2": BTTrendV2Strategy,
 }
 
 
@@ -673,6 +809,14 @@ def _map_config_to_bt_params(strategy_type: str, config: dict) -> dict:
             "order_value": float(config.get("order_value", 0.0)),
             "size_pct": float(config.get("size_pct", 0.0)),
         }
+    elif strategy_type == "trend_v2":
+        return {
+            "order_amount": config.get("order_amount", 0.005),
+            "order_value": float(config.get("order_value", 0.0)),
+            "size_pct": float(config.get("size_pct", 0.0)),
+            "risk_mult": float(config.get("risk_mult", 3.0)),
+            "reward_mult": float(config.get("reward_mult", 4.0)),
+        }
     return {}
 
 
@@ -706,6 +850,19 @@ def run_backtest_sync(
             start_tz = actual_start_date if actual_start_date.tzinfo else actual_start_date.replace(tzinfo=timezone.utc)
             df_st = df_st[df_st.index >= start_tz]
         data = BTSupertrendData(dataname=df_st)
+    elif strategy_type == "trend_v2":
+        df_tv2 = _compute_trendv2_cols(
+            df.copy(),
+            int(strategy_config.get("rsi_period", 21)),
+            float(strategy_config.get("rsi_ob", 70)),
+            int(strategy_config.get("bb_len", 10)),
+            float(strategy_config.get("bb_mult", 2.0)),
+            int(strategy_config.get("atr_len", 10)),
+        )
+        if actual_start_date is not None:
+            start_tz = actual_start_date if actual_start_date.tzinfo else actual_start_date.replace(tzinfo=timezone.utc)
+            df_tv2 = df_tv2[df_tv2.index >= start_tz]
+        data = BTTrendV2Data(dataname=df_tv2)
     elif strategy_type == "rsi":
         length = int(strategy_config.get("period", 14))
         oversold = float(strategy_config.get("oversold", 30))

@@ -16,7 +16,7 @@ DEFAULT_PAIRS = {
 
 # Timeframes kept in the permanent archive. Delta only serves ~2.5 years of
 # history, so bars we do not capture age out of the API for good.
-ARCHIVE_TIMEFRAMES = ["1m", "5m", "1h", "1d"]
+ARCHIVE_TIMEFRAMES = ["1m", "5m", "30m", "1h", "1d"]
 
 
 def _run_async(coro):

@@ -46,6 +46,22 @@ STRATEGY_TEMPLATES = {
             "side": "buy",
         },
     },
+    "trend_v2": {
+        "name": "BTC 30m Trend-v2 (custom)",
+        "description": "Long-only breakout: enter when RSI>70 and close breaks above the upper Bollinger Band; ATR trailing stop (3x) and target (4x). Designed for 30m.",
+        "default_config": {
+            "rsi_period": 21,
+            "rsi_ob": 70,
+            "bb_len": 10,
+            "bb_mult": 2.0,
+            "atr_len": 10,
+            "risk_mult": 3.0,
+            "reward_mult": 4.0,
+            "order_amount": 0.005,
+            "order_value": 0.0,
+            "size_pct": 0.0,
+        },
+    },
     "rsi": {
         "name": "RSI",
         "description": "TradingView-style RSI Strategy: long when RSI crosses above oversold, short when it crosses below overbought (always-in-market)",

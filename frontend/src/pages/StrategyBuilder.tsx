@@ -332,6 +332,36 @@ export default function StrategyBuilder() {
                 </>
               )}
 
+              {/* BTC 30m Trend-v2 config */}
+              {strategyType === 'trend_v2' && (
+                <>
+                  <Form.Item name={['config', 'rsi_period']} label="RSI Period" initialValue={21}>
+                    <InputNumber min={2} max={100} style={{ width: '100%' }} />
+                  </Form.Item>
+                  <Form.Item name={['config', 'rsi_ob']} label="RSI Overbought" initialValue={70}>
+                    <InputNumber min={50} max={99} style={{ width: '100%' }} />
+                  </Form.Item>
+                  <Form.Item name={['config', 'bb_len']} label="BB Length" initialValue={10}>
+                    <InputNumber min={2} max={100} style={{ width: '100%' }} />
+                  </Form.Item>
+                  <Form.Item name={['config', 'bb_mult']} label="BB Multiplier" initialValue={2.0}>
+                    <InputNumber min={0.5} max={10} step={0.5} style={{ width: '100%' }} />
+                  </Form.Item>
+                  <Form.Item name={['config', 'atr_len']} label="ATR Length" initialValue={10}>
+                    <InputNumber min={2} max={100} style={{ width: '100%' }} />
+                  </Form.Item>
+                  <Form.Item name={['config', 'risk_mult']} label="ATR Stop ×" initialValue={3.0}>
+                    <InputNumber min={0.5} max={20} step={0.5} style={{ width: '100%' }} />
+                  </Form.Item>
+                  <Form.Item name={['config', 'reward_mult']} label="ATR Target ×" initialValue={4.0}>
+                    <InputNumber min={0.5} max={20} step={0.5} style={{ width: '100%' }} />
+                  </Form.Item>
+                  <Form.Item name={['config', 'order_amount']} label="Position Size (BTC)" initialValue={0.005}>
+                    <InputNumber min={0.001} step={0.001} style={{ width: '100%' }} />
+                  </Form.Item>
+                </>
+              )}
+
               {/* RSI config */}
               {strategyType === 'rsi' && (
                 <>

@@ -479,6 +479,7 @@ export default function Backtests() {
             <Select>
               <Select.Option value="1m">1 Minute</Select.Option>
               <Select.Option value="5m">5 Minutes</Select.Option>
+              <Select.Option value="30m">30 Minutes</Select.Option>
               <Select.Option value="1h">1 Hour</Select.Option>
               <Select.Option value="1d">1 Day</Select.Option>
             </Select>

@@ -79,7 +79,7 @@ def run_backtest(self, backtest_id: str):
                 # For indicator strategies, fetch warmup candles so the indicator is
                 # pre-stabilized before the backtest range — matches TradingView.
                 actual_start_date = None
-                _DEFAULT_PERIOD = {"supertrend": 10, "bollinger": 20, "rsi": 14}
+                _DEFAULT_PERIOD = {"supertrend": 10, "bollinger": 20, "rsi": 14, "trend_v2": 21}
                 if strategy.strategy_type in _DEFAULT_PERIOD:
                     period = strategy.config.get(
                         "period", _DEFAULT_PERIOD[strategy.strategy_type]

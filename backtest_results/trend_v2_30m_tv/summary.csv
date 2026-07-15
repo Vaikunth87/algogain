@@ -1,0 +1,12 @@
+metric,value
+entries_tv,155
+entries_matched,155
+entry_match_pct,100.0%
+entry_price_delta_avg,$0.00
+entry_price_delta_max,$0.00
+exits_within_$1,147/155
+exit_price_delta_avg,$2.23
+exit_price_delta_max,$230.38
+warmup_extras_before_tv_start,0
+tv_wins,82/155
+tv_final_cumulative_pnl_inr,15627.53

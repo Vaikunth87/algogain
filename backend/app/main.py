@@ -18,36 +18,65 @@ settings = get_settings()
 async def _ensure_admin_setup():
     """Idempotent: add the is_admin column if missing and promote admin emails.
 
-    Runs on startup so the flag exists without a separate migration step.
+    Runs on startup so the flag exists without a separate migration step. Uses a
+    short lock_timeout and bounded retries so it can never hang the app: during a
+    rolling deploy the old container may briefly hold a lock on `users`, and a
+    blocked ALTER would otherwise stall readiness (502s).
     """
+    import asyncio
     from sqlalchemy import text
     from sqlalchemy.ext.asyncio import create_async_engine
     from app.config import get_settings
 
     cfg = get_settings()
+    log = logging.getLogger("algogain")
+
     engine = create_async_engine(cfg.DATABASE_URL, echo=False)
     try:
-        async with engine.begin() as conn:
-            await conn.execute(text(
-                "ALTER TABLE users ADD COLUMN IF NOT EXISTS is_admin "
-                "BOOLEAN NOT NULL DEFAULT false"
-            ))
-            emails = cfg.admin_emails_list
-            if emails:
-                await conn.execute(
-                    text("UPDATE users SET is_admin = true WHERE lower(email) = ANY(:emails)"),
-                    {"emails": emails},
-                )
-        logging.getLogger("algogain").info(f"Admin setup ok; admins: {cfg.admin_emails_list}")
-    except Exception as e:
-        logging.getLogger("algogain").error(f"Admin setup failed: {e}")
+        # 1) add the column in its own transaction, retrying past transient locks
+        column_ok = False
+        for attempt in range(6):
+            try:
+                async with engine.begin() as conn:
+                    await conn.execute(text("SET lock_timeout = '3s'"))
+                    await conn.execute(text(
+                        "ALTER TABLE users ADD COLUMN IF NOT EXISTS is_admin "
+                        "BOOLEAN NOT NULL DEFAULT false"
+                    ))
+                column_ok = True
+                break
+            except Exception as e:
+                log.warning(f"is_admin column add attempt {attempt + 1} failed: {e}")
+                await asyncio.sleep(3)
+
+        if not column_ok:
+            log.error("is_admin column not added after retries; will retry next boot")
+            return
+
+        # 2) promote admin emails in a separate transaction (a failure here must
+        #    never roll back the column creation above)
+        emails = cfg.admin_emails_list
+        if emails:
+            try:
+                async with engine.begin() as conn:
+                    await conn.execute(
+                        text("UPDATE users SET is_admin = true WHERE lower(email) = ANY(:emails)"),
+                        {"emails": emails},
+                    )
+                log.info(f"Admin setup ok; admins: {emails}")
+            except Exception as e:
+                log.error(f"Admin promotion failed (column exists): {e}")
     finally:
         await engine.dispose()
 
 
 async def lifespan(app: FastAPI):
     import asyncio
-    await _ensure_admin_setup()
+    # Never let startup work block readiness — run it bounded and non-fatal.
+    try:
+        await asyncio.wait_for(_ensure_admin_setup(), timeout=25)
+    except Exception as e:
+        logging.getLogger("algogain").error(f"Admin setup guard tripped: {e}")
     hb_listener = asyncio.create_task(bot_manager.start_hb_event_listener(), name="hb-event-listener")
     yield
     hb_listener.cancel()

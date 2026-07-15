@@ -28,25 +28,27 @@ async def _ensure_admin_setup() -> str | None:
     """
     import asyncio
     from sqlalchemy import bindparam, text
-    from sqlalchemy.ext.asyncio import create_async_engine
+    from sqlalchemy.ext.asyncio import create_async_engine, async_sessionmaker, AsyncSession
     from app.config import get_settings
 
     cfg = get_settings()
     log = logging.getLogger("algogain")
 
-    ac_engine = create_async_engine(cfg.DATABASE_URL, echo=False, isolation_level="AUTOCOMMIT")
+    # Mirror the session pattern used throughout the codebase (data_ingestion.py).
     engine = create_async_engine(cfg.DATABASE_URL, echo=False)
+    Session = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
     last_err: str | None = None
     try:
-        # 1) add the column (AUTOCOMMIT, raw), retrying past transient deploy locks
+        # 1) add the column, retrying past transient locks during a rolling deploy
         column_ok = False
         for attempt in range(6):
             try:
-                async with ac_engine.connect() as conn:
-                    await conn.exec_driver_sql(
+                async with Session() as db:
+                    await db.execute(text(
                         "ALTER TABLE users ADD COLUMN IF NOT EXISTS is_admin "
                         "BOOLEAN NOT NULL DEFAULT false"
-                    )
+                    ))
+                    await db.commit()
                 column_ok = True
                 break
             except Exception as e:
@@ -58,22 +60,23 @@ async def _ensure_admin_setup() -> str | None:
             log.error(f"is_admin column not added after retries: {last_err}")
             return last_err or "column add failed"
 
-        # 2) promote admin emails (plain DML — normal bound statement is fine)
+        # 2) promote admin emails (separate transaction; a failure here can't
+        #    roll back the committed column)
         emails = cfg.admin_emails_list
         if emails:
             try:
                 stmt = text(
                     "UPDATE users SET is_admin = true WHERE lower(email) IN :emails"
                 ).bindparams(bindparam("emails", expanding=True))
-                async with engine.begin() as conn:
-                    await conn.execute(stmt, {"emails": emails})
+                async with Session() as db:
+                    await db.execute(stmt, {"emails": emails})
+                    await db.commit()
                 log.info(f"Admin setup ok; admins: {emails}")
             except Exception as e:
                 log.error(f"Admin promotion failed (column exists): {e}")
                 return f"promotion failed: {e}"
         return None
     finally:
-        await ac_engine.dispose()
         await engine.dispose()
 
 

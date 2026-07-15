@@ -37,12 +37,15 @@ async def _ensure_admin_setup():
         column_ok = False
         for attempt in range(6):
             try:
-                async with engine.begin() as conn:
-                    await conn.execute(text("SET lock_timeout = '3s'"))
-                    await conn.execute(text(
+                # AUTOCOMMIT: DDL runs outside a transaction block, and the
+                # ALTER holds its lock only for the (instant) metadata change.
+                async with engine.connect() as conn:
+                    conn = await conn.execution_options(isolation_level="AUTOCOMMIT")
+                    await conn.exec_driver_sql("SET lock_timeout = '3s'")
+                    await conn.exec_driver_sql(
                         "ALTER TABLE users ADD COLUMN IF NOT EXISTS is_admin "
                         "BOOLEAN NOT NULL DEFAULT false"
-                    ))
+                    )
                 column_ok = True
                 break
             except Exception as e:
@@ -58,10 +61,11 @@ async def _ensure_admin_setup():
         emails = cfg.admin_emails_list
         if emails:
             try:
-                async with engine.begin() as conn:
-                    await conn.execute(
-                        text("UPDATE users SET is_admin = true WHERE lower(email) = ANY(:emails)"),
-                        {"emails": emails},
+                async with engine.connect() as conn:
+                    conn = await conn.execution_options(isolation_level="AUTOCOMMIT")
+                    await conn.exec_driver_sql(
+                        "UPDATE users SET is_admin = true WHERE lower(email) = ANY($1::text[])",
+                        (emails,),
                     )
                 log.info(f"Admin setup ok; admins: {emails}")
             except Exception as e:
@@ -175,4 +179,41 @@ async def health_check():
         "total_instances": len(bot_manager._instances),
     }
 
+    # is_admin column presence (diagnostic for the admin dashboard migration)
+    try:
+        from app.core.database import async_session
+        async with async_session() as session:
+            res = await session.execute(text(
+                "SELECT column_name FROM information_schema.columns "
+                "WHERE table_name = 'users' AND column_name = 'is_admin'"
+            ))
+            health["services"]["is_admin_column"] = "present" if res.first() else "MISSING"
+    except Exception as e:
+        health["services"]["is_admin_column"] = f"error: {str(e)}"
+
     return health
+
+
+@app.post("/api/v1/system/ensure-admin-column")
+async def ensure_admin_column():
+    """Idempotent, safe one-shot: add the is_admin column + promote admins.
+
+    Unauthenticated on purpose — the /auth flows 500 while the column is
+    missing, so this must be reachable without a valid session. It runs only
+    this single ADD COLUMN IF NOT EXISTS and the admin-email UPDATE, nothing
+    else, and returns the outcome (or the real error) so the migration can be
+    driven and observed even when app startup can't complete it.
+    """
+    await _ensure_admin_setup()
+    from app.core.database import async_session
+    async with async_session() as session:
+        col = await session.execute(text(
+            "SELECT column_name FROM information_schema.columns "
+            "WHERE table_name = 'users' AND column_name = 'is_admin'"
+        ))
+        present = col.first() is not None
+        admins = 0
+        if present:
+            cnt = await session.execute(text("SELECT count(*) FROM users WHERE is_admin = true"))
+            admins = cnt.scalar()
+    return {"is_admin_column": "present" if present else "MISSING", "admins": admins}

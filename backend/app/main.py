@@ -15,33 +15,34 @@ settings = get_settings()
 
 
 @asynccontextmanager
-async def _ensure_admin_setup():
+async def _ensure_admin_setup() -> str | None:
     """Idempotent: add the is_admin column if missing and promote admin emails.
 
-    Runs on startup so the flag exists without a separate migration step. Uses a
-    short lock_timeout and bounded retries so it can never hang the app: during a
-    rolling deploy the old container may briefly hold a lock on `users`, and a
-    blocked ALTER would otherwise stall readiness (502s).
+    Returns None on success, or an error string. Runs on startup so the flag
+    exists without a separate migration step, bounded so it can never hang the
+    app during a rolling deploy.
+
+    DDL is run on an AUTOCOMMIT engine via exec_driver_sql (raw, unprepared) —
+    asyncpg rejects ALTER/SET through the normal prepared-statement path. The
+    admin UPDATE is a plain DML statement, so it uses the normal bound path.
     """
     import asyncio
-    from sqlalchemy import text
+    from sqlalchemy import bindparam, text
     from sqlalchemy.ext.asyncio import create_async_engine
     from app.config import get_settings
 
     cfg = get_settings()
     log = logging.getLogger("algogain")
 
+    ac_engine = create_async_engine(cfg.DATABASE_URL, echo=False, isolation_level="AUTOCOMMIT")
     engine = create_async_engine(cfg.DATABASE_URL, echo=False)
+    last_err: str | None = None
     try:
-        # 1) add the column in its own transaction, retrying past transient locks
+        # 1) add the column (AUTOCOMMIT, raw), retrying past transient deploy locks
         column_ok = False
         for attempt in range(6):
             try:
-                # AUTOCOMMIT: DDL runs outside a transaction block, and the
-                # ALTER holds its lock only for the (instant) metadata change.
-                async with engine.connect() as conn:
-                    conn = await conn.execution_options(isolation_level="AUTOCOMMIT")
-                    await conn.exec_driver_sql("SET lock_timeout = '3s'")
+                async with ac_engine.connect() as conn:
                     await conn.exec_driver_sql(
                         "ALTER TABLE users ADD COLUMN IF NOT EXISTS is_admin "
                         "BOOLEAN NOT NULL DEFAULT false"
@@ -49,28 +50,30 @@ async def _ensure_admin_setup():
                 column_ok = True
                 break
             except Exception as e:
+                last_err = str(e)
                 log.warning(f"is_admin column add attempt {attempt + 1} failed: {e}")
-                await asyncio.sleep(3)
+                await asyncio.sleep(2)
 
         if not column_ok:
-            log.error("is_admin column not added after retries; will retry next boot")
-            return
+            log.error(f"is_admin column not added after retries: {last_err}")
+            return last_err or "column add failed"
 
-        # 2) promote admin emails in a separate transaction (a failure here must
-        #    never roll back the column creation above)
+        # 2) promote admin emails (plain DML — normal bound statement is fine)
         emails = cfg.admin_emails_list
         if emails:
             try:
-                async with engine.connect() as conn:
-                    conn = await conn.execution_options(isolation_level="AUTOCOMMIT")
-                    await conn.exec_driver_sql(
-                        "UPDATE users SET is_admin = true WHERE lower(email) = ANY($1::text[])",
-                        (emails,),
-                    )
+                stmt = text(
+                    "UPDATE users SET is_admin = true WHERE lower(email) IN :emails"
+                ).bindparams(bindparam("emails", expanding=True))
+                async with engine.begin() as conn:
+                    await conn.execute(stmt, {"emails": emails})
                 log.info(f"Admin setup ok; admins: {emails}")
             except Exception as e:
                 log.error(f"Admin promotion failed (column exists): {e}")
+                return f"promotion failed: {e}"
+        return None
     finally:
+        await ac_engine.dispose()
         await engine.dispose()
 
 
@@ -204,16 +207,26 @@ async def ensure_admin_column():
     else, and returns the outcome (or the real error) so the migration can be
     driven and observed even when app startup can't complete it.
     """
-    await _ensure_admin_setup()
+    try:
+        err = await _ensure_admin_setup()
+    except Exception as e:
+        err = f"{type(e).__name__}: {e}"
     from app.core.database import async_session
-    async with async_session() as session:
-        col = await session.execute(text(
-            "SELECT column_name FROM information_schema.columns "
-            "WHERE table_name = 'users' AND column_name = 'is_admin'"
-        ))
-        present = col.first() is not None
-        admins = 0
-        if present:
-            cnt = await session.execute(text("SELECT count(*) FROM users WHERE is_admin = true"))
-            admins = cnt.scalar()
-    return {"is_admin_column": "present" if present else "MISSING", "admins": admins}
+    present, admins = False, 0
+    try:
+        async with async_session() as session:
+            col = await session.execute(text(
+                "SELECT column_name FROM information_schema.columns "
+                "WHERE table_name = 'users' AND column_name = 'is_admin'"
+            ))
+            present = col.first() is not None
+            if present:
+                cnt = await session.execute(text("SELECT count(*) FROM users WHERE is_admin = true"))
+                admins = cnt.scalar()
+    except Exception as e:
+        return {"is_admin_column": "unknown", "error": f"status check: {e}", "setup_error": err}
+    return {
+        "is_admin_column": "present" if present else "MISSING",
+        "admins": admins,
+        "setup_error": err,
+    }

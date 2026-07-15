@@ -8,6 +8,7 @@ import {
   ExperimentOutlined,
   LineChartOutlined,
   OrderedListOutlined,
+  SafetyCertificateOutlined,
   LogoutOutlined,
 } from '@ant-design/icons'
 import { useAuthStore } from '../../store/authStore'
@@ -15,7 +16,7 @@ import { useAuthStore } from '../../store/authStore'
 const { Header, Sider, Content } = Layout
 const { Title } = Typography
 
-const menuItems = [
+const baseMenuItems = [
   { key: '/', icon: <DashboardOutlined />, label: 'Dashboard' },
   { key: '/accounts', icon: <BankOutlined />, label: 'Exchanges' },
   { key: '/strategies', icon: <RobotOutlined />, label: 'Strategies' },
@@ -24,11 +25,18 @@ const menuItems = [
   { key: '/orders', icon: <OrderedListOutlined />, label: 'Order Log' },
 ]
 
+const adminMenuItem = {
+  key: '/validation',
+  icon: <SafetyCertificateOutlined />,
+  label: 'Validation',
+}
+
 export default function AppLayout() {
   const [collapsed, setCollapsed] = useState(false)
   const navigate = useNavigate()
   const location = useLocation()
   const { user, logout } = useAuthStore()
+  const menuItems = user?.is_admin ? [...baseMenuItems, adminMenuItem] : baseMenuItems
 
   return (
     <Layout style={{ minHeight: '100vh' }}>

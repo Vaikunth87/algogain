@@ -12,6 +12,7 @@ import StrategyDetail from './pages/StrategyDetail'
 import Backtests from './pages/Backtests'
 import MarketData from './pages/MarketData'
 import Orders from './pages/Orders'
+import Validation from './pages/Validation'
 
 function ProtectedRoute({ children }: { children: React.ReactNode }) {
   const { isAuthenticated, isLoading } = useAuthStore()
@@ -24,6 +25,15 @@ function ProtectedRoute({ children }: { children: React.ReactNode }) {
     return <Navigate to="/login" replace />
   }
 
+  return <>{children}</>
+}
+
+function AdminRoute({ children }: { children: React.ReactNode }) {
+  const { user } = useAuthStore()
+  // While the profile is still loading, user is null — don't bounce yet.
+  if (user && !user.is_admin) {
+    return <Navigate to="/" replace />
+  }
   return <>{children}</>
 }
 
@@ -55,6 +65,7 @@ export default function App() {
         <Route path="backtests" element={<Backtests />} />
         <Route path="market" element={<MarketData />} />
         <Route path="orders" element={<Orders />} />
+        <Route path="validation" element={<AdminRoute><Validation /></AdminRoute>} />
       </Route>
     </Routes>
   )

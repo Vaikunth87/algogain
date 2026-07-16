@@ -14,9 +14,6 @@ from app.services.bot_manager import bot_manager
 settings = get_settings()
 
 
-MIGRATION_VERSION = "asyncpg-v2"
-
-
 async def _ensure_admin_setup() -> str | None:
     """Idempotent: add the is_admin column if missing and promote admin emails.
 
@@ -47,7 +44,7 @@ async def _ensure_admin_setup() -> str | None:
                 "UPDATE users SET is_admin = true WHERE lower(email) = ANY($1::text[])",
                 emails,
             )
-        log.info(f"Admin setup ok ({MIGRATION_VERSION}); admins: {emails}")
+        log.info(f"Admin setup ok; admins: {emails}")
         return None
     except Exception as e:
         log.error(f"Admin setup failed: {type(e).__name__}: {e}")
@@ -162,52 +159,4 @@ async def health_check():
         "total_instances": len(bot_manager._instances),
     }
 
-    # is_admin column presence (diagnostic for the admin dashboard migration)
-    try:
-        from app.core.database import async_session
-        async with async_session() as session:
-            res = await session.execute(text(
-                "SELECT column_name FROM information_schema.columns "
-                "WHERE table_name = 'users' AND column_name = 'is_admin'"
-            ))
-            health["services"]["is_admin_column"] = "present" if res.first() else "MISSING"
-    except Exception as e:
-        health["services"]["is_admin_column"] = f"error: {str(e)}"
-
     return health
-
-
-@app.post("/api/v1/system/ensure-admin-column")
-async def ensure_admin_column():
-    """Idempotent, safe one-shot: add the is_admin column + promote admins.
-
-    Unauthenticated on purpose — the /auth flows 500 while the column is
-    missing, so this must be reachable without a valid session. It runs only
-    this single ADD COLUMN IF NOT EXISTS and the admin-email UPDATE, nothing
-    else, and returns the outcome (or the real error) so the migration can be
-    driven and observed even when app startup can't complete it.
-    """
-    try:
-        err = await _ensure_admin_setup()
-    except Exception as e:
-        err = f"{type(e).__name__}: {e}"
-    from app.core.database import async_session
-    present, admins = False, 0
-    try:
-        async with async_session() as session:
-            col = await session.execute(text(
-                "SELECT column_name FROM information_schema.columns "
-                "WHERE table_name = 'users' AND column_name = 'is_admin'"
-            ))
-            present = col.first() is not None
-            if present:
-                cnt = await session.execute(text("SELECT count(*) FROM users WHERE is_admin = true"))
-                admins = cnt.scalar()
-    except Exception as e:
-        return {"is_admin_column": "unknown", "error": f"status check: {e}", "setup_error": err}
-    return {
-        "migration_version": MIGRATION_VERSION,
-        "is_admin_column": "present" if present else "MISSING",
-        "admins": admins,
-        "setup_error": err,
-    }

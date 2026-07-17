@@ -6,6 +6,7 @@ import {
   BankOutlined,
   RobotOutlined,
   ExperimentOutlined,
+  FundProjectionScreenOutlined,
   LineChartOutlined,
   OrderedListOutlined,
   SafetyCertificateOutlined,
@@ -21,6 +22,7 @@ const baseMenuItems = [
   { key: '/accounts', icon: <BankOutlined />, label: 'Exchanges' },
   { key: '/strategies', icon: <RobotOutlined />, label: 'Strategies' },
   { key: '/backtests', icon: <ExperimentOutlined />, label: 'Backtests' },
+  { key: '/paper', icon: <FundProjectionScreenOutlined />, label: 'Paper Trading' },
   { key: '/market', icon: <LineChartOutlined />, label: 'Market Data' },
   { key: '/orders', icon: <OrderedListOutlined />, label: 'Order Log' },
 ]

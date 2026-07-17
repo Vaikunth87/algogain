@@ -8,7 +8,7 @@ from sqlalchemy import text
 
 from app.config import get_settings
 from app.core.database import engine, Base, get_db
-from app.api.v1 import admin, auth, accounts, strategies, backtests, market, orders, websocket
+from app.api.v1 import admin, auth, accounts, strategies, backtests, market, orders, paper, webhooks, websocket
 from app.services.bot_manager import bot_manager
 
 settings = get_settings()
@@ -124,6 +124,8 @@ app.include_router(backtests.router, prefix="/api/v1/backtests", tags=["backtest
 app.include_router(market.router, prefix="/api/v1/market", tags=["market"])
 app.include_router(orders.router, prefix="/api/v1/orders", tags=["orders"])
 app.include_router(admin.router, prefix="/api/v1/admin", tags=["admin"])
+app.include_router(webhooks.router, prefix="/api/v1/webhooks", tags=["webhooks"])
+app.include_router(paper.router, prefix="/api/v1/paper", tags=["paper"])
 app.include_router(websocket.router)
 
 

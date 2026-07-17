@@ -227,6 +227,19 @@ export default function StrategyBuilder() {
               <Form.Item name="is_paper" label="Paper Trading" valuePropName="checked" initialValue={true}>
                 <Switch checkedChildren="Paper" unCheckedChildren="Live" />
               </Form.Item>
+              {isPaper !== false && (
+                <Form.Item
+                  name={['config', 'paper_mode']}
+                  label="Paper execution"
+                  initialValue="simulated"
+                  tooltip="Simulated: fills synthesized instantly at market price. Testnet: orders routed to Delta's testnet exchange."
+                >
+                  <Select>
+                    <Select.Option value="simulated">Simulated fills (recommended)</Select.Option>
+                    <Select.Option value="testnet">Delta testnet orders</Select.Option>
+                  </Select>
+                </Form.Item>
+              )}
               {isPaper === false && (
                 <Alert
                   message="Live Trading"

@@ -13,6 +13,7 @@ import Backtests from './pages/Backtests'
 import MarketData from './pages/MarketData'
 import Orders from './pages/Orders'
 import Validation from './pages/Validation'
+import PaperTrading from './pages/PaperTrading'
 
 function ProtectedRoute({ children }: { children: React.ReactNode }) {
   const { isAuthenticated, isLoading } = useAuthStore()
@@ -63,6 +64,7 @@ export default function App() {
         <Route path="strategies" element={<StrategyBuilder />} />
         <Route path="strategies/:id" element={<StrategyDetail />} />
         <Route path="backtests" element={<Backtests />} />
+        <Route path="paper" element={<PaperTrading />} />
         <Route path="market" element={<MarketData />} />
         <Route path="orders" element={<Orders />} />
         <Route path="validation" element={<AdminRoute><Validation /></AdminRoute>} />

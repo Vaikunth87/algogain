@@ -193,24 +193,44 @@ class BaseStrategy(ABC):
         return f"AG-{prefix}-{sid_short}-{rand}"
 
     async def _place_order(self, side: str, size: float, price: float | None = None) -> dict | None:
-        """Place an order, record it in memory and persist to the database."""
+        """Place an order, record it in memory and persist to the database.
+
+        Paper strategies run in one of two modes (config.paper_mode):
+          - "simulated" (default): the fill is synthesized locally at the current
+            market price — no exchange call, so it always works and is clean for
+            demos.
+          - "testnet": the order is routed to the exchange testnet (the client is
+            already constructed in testnet mode for paper strategies).
+        Live strategies always route to the real exchange.
+        """
         order_type = "limit_order" if price else "market_order"
         client_order_id = self._next_order_id()
-
         contract_size = max(1, round(size))
+        paper_mode = self.config.get("paper_mode", "simulated")
+        simulated = self.is_paper and paper_mode == "simulated"
 
         try:
-            result = await self.client.place_order(
-                product_id=self.product_id,
-                side=side,
-                size=contract_size,
-                order_type=order_type,
-                limit_price=price,
-            )
+            if simulated:
+                # local fill at the limit price, or the current market price
+                fill_price = price
+                if fill_price is None:
+                    fill_price = await self.get_last_price()
+                executed_price = float(fill_price or 0)
+                exchange_order_id = f"SIM-{client_order_id}"
+                result = {"id": exchange_order_id, "average_fill_price": executed_price,
+                          "simulated": True}
+            else:
+                result = await self.client.place_order(
+                    product_id=self.product_id,
+                    side=side,
+                    size=contract_size,
+                    order_type=order_type,
+                    limit_price=price,
+                )
+                executed_price = price or float(result.get("average_fill_price", 0))
+                exchange_order_id = str(result.get("id", ""))
 
-            executed_price = price or float(result.get("average_fill_price", 0))
             executed_at = datetime.now(timezone.utc)
-
             trade = {
                 "strategy_id": str(self.strategy_id),
                 "exchange": "delta_exchange",
@@ -219,14 +239,16 @@ class BaseStrategy(ABC):
                 "price": executed_price,
                 "quantity": contract_size,
                 "order_id": client_order_id,
-                "exchange_order_id": str(result.get("id", "")),
+                "exchange_order_id": exchange_order_id,
                 "order_type": order_type,
                 "is_paper": self.is_paper,
+                "simulated": simulated,
                 "executed_at": executed_at.isoformat(),
             }
             self.trades.append(trade)
             await self._publish_event("trade", trade)
             await self._persist_trade(side, executed_price, contract_size, client_order_id, executed_at)
+            self._notify_trade(side, contract_size, executed_price)
             return result
 
         except Exception as e:
@@ -235,6 +257,18 @@ class BaseStrategy(ABC):
             self.errors.append(error_msg)
             await self._publish_event("error", {"message": error_msg, "side": side, "size": contract_size})
             return None
+
+    def _notify_trade(self, side: str, size, price: float) -> None:
+        """Fire a Telegram notification for a filled trade (fire-and-forget)."""
+        try:
+            from app.services.telegram import send_telegram, format_trade, is_configured
+            if not is_configured():
+                return
+            name = self.config.get("strategy_name") or type(self).__name__
+            msg = format_trade(name, side, size, price, self.symbol, self.is_paper)
+            asyncio.create_task(send_telegram(msg))
+        except Exception as e:
+            logger.debug(f"Trade notification skipped: {e}")
 
     async def _persist_trade(
         self,

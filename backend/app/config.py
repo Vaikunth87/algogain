@@ -33,6 +33,14 @@ class Settings(BaseSettings):
     # dashboard. Promoted to is_admin on startup.
     ADMIN_EMAILS: str = "bacchhu@gmail.com,prash.vij@gmail.com"
 
+    # Telegram notifications (create a bot via @BotFather, get chat id).
+    # Empty token = notifications are a no-op.
+    TELEGRAM_BOT_TOKEN: str = ""
+    TELEGRAM_CHAT_ID: str = ""
+    # Shared secret in the TradingView webhook URL path so the endpoint can't
+    # be spammed by anyone who guesses the route.
+    TRADINGVIEW_WEBHOOK_SECRET: str = ""
+
     @property
     def cors_origins_list(self) -> list[str]:
         return [origin.strip() for origin in self.CORS_ORIGINS.split(",")]

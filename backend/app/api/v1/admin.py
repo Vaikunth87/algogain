@@ -93,3 +93,11 @@ async def get_validation(admin: User = Depends(get_admin_user)):
             "match_pct": round(100 * total_matched / total_tv, 1) if total_tv else 0,
         },
     }
+
+
+@router.post("/test-live-signal")
+async def test_live_signal(admin: User = Depends(get_admin_user)):
+    """Send the most recent computed live signal as a TEST alert to the group,
+    so the live-signal → Telegram chain can be verified right now."""
+    from app.tasks.signals import test_alert
+    return test_alert()

@@ -35,9 +35,14 @@ celery_app.conf.update(
             "task": "ingest.daily_sync",
             "schedule": crontab(hour=2, minute=30),  # 02:30 UTC = 08:00 IST
         },
+        "live-signal-check": {
+            "task": "signals.check_live",
+            "schedule": 180.0,  # every 3 min — catches 30m bar closes promptly
+        },
     },
 )
 
 # Explicitly import task modules so they register with celery_app
 import app.tasks.ingest  # noqa: F401, E402
 import app.tasks.backtest  # noqa: F401, E402
+import app.tasks.signals  # noqa: F401, E402

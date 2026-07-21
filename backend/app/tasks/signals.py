@@ -1,0 +1,114 @@
+"""Live signal notifier — runs the proven strategy math on live Delta candles
+and posts entry/exit alerts to Telegram, for cross-verification against
+TradingView's own alerts.
+
+Runs on a schedule; on each closed bar it recomputes signals and alerts on any
+event newer than the last one it already sent (deduped in Redis). On first run
+it baselines silently (no backfill spam) and alerts from the next signal on.
+"""
+import asyncio
+import logging
+from datetime import datetime, timezone, timedelta
+
+import redis
+
+from app.config import get_settings
+from app.tasks import celery_app
+from app.services.data_ingestion import fetch_candles_from_delta, TIMEFRAME_SECONDS
+from app.services.live_signals import EVALUATORS
+from app.services.telegram import send_telegram, is_configured
+
+settings = get_settings()
+logger = logging.getLogger(__name__)
+IST = timezone(timedelta(hours=5, minutes=30))
+
+# Strategies monitored for live alerts. Extend as more go live.
+MONITORS = [
+    {"key": "trend_v2", "evaluator": "trend_v2", "pair": "BTCUSD", "tf": "30m",
+     "label": "BTC 30m Trend-v2", "symbol": "BTCUSD.P"},
+]
+_WINDOW_BARS = 800  # ~16 days of 30m bars: enough warmup + open-position context
+
+
+def _run_async(coro):
+    loop = asyncio.new_event_loop()
+    try:
+        return loop.run_until_complete(coro)
+    finally:
+        loop.close()
+
+
+def _format(monitor: dict, event: dict) -> str:
+    t = datetime.fromtimestamp(event["ts"], tz=timezone.utc).astimezone(IST).strftime(
+        "%Y-%m-%d %H:%M IST")
+    if event["kind"] == "entry":
+        head = "🟢 <b>APP: BUY (entry)</b>"
+    else:
+        head = "🔴 <b>APP: SELL (exit)</b>"
+    return (f"{head}\n{monitor['label']} · {monitor['symbol']}\n"
+            f"Price: ${event['price']:,.2f}\n{t}")
+
+
+def _events_for(monitor: dict) -> list[dict]:
+    """Fetch live candles, drop the forming bar, return the strategy's events."""
+    tf_sec = TIMEFRAME_SECONDS.get(monitor["tf"], 1800)
+    now = int(datetime.now(timezone.utc).timestamp())
+    start = now - tf_sec * _WINDOW_BARS
+    candles = _run_async(fetch_candles_from_delta(monitor["pair"], monitor["tf"], start, now))
+    candles = sorted(candles, key=lambda c: c["time"])
+    # only fully-closed bars (a bar opened at T closes at T+tf_sec)
+    candles = [c for c in candles if c["time"] + tf_sec <= now]
+    return EVALUATORS[monitor["evaluator"]](candles)
+
+
+@celery_app.task(name="signals.check_live")
+def check_live_signals():
+    """Recompute each monitored strategy on live candles; alert on new events."""
+    if not is_configured():
+        return "telegram not configured"
+    r = redis.from_url(settings.REDIS_URL)
+    now = int(datetime.now(timezone.utc).timestamp())
+    results = {}
+    for m in MONITORS:
+        try:
+            events = _events_for(m)
+            key = f"livesig:{m['key']}:{m['pair']}:{m['tf']}:last_ts"
+            last_raw = r.get(key)
+            if last_raw is None:
+                # first run: baseline to newest event so we don't replay history
+                baseline = max((e["ts"] for e in events), default=now)
+                r.set(key, baseline)
+                results[m["key"]] = "baselined"
+                continue
+            last_ts = int(last_raw)
+            new = [e for e in events if e["ts"] > last_ts]
+            for e in new:
+                _run_async(send_telegram(_format(m, e)))
+            if events:
+                r.set(key, max(max(e["ts"] for e in events), last_ts))
+            results[m["key"]] = f"{len(new)} new"
+        except Exception as ex:
+            logger.error(f"live signal check failed for {m['key']}: {ex}")
+            results[m["key"]] = f"error: {ex}"
+    logger.info(f"live signal check: {results}")
+    return results
+
+
+@celery_app.task(name="signals.test_alert")
+def test_alert():
+    """Send the most recent computed event as a one-off TEST alert, so the chain
+    can be verified now without waiting for a live signal."""
+    if not is_configured():
+        return "telegram not configured"
+    out = {}
+    for m in MONITORS:
+        events = _events_for(m)
+        if not events:
+            out[m["key"]] = "no events"
+            continue
+        e = events[-1]
+        msg = "🧪 <b>TEST</b> — most recent computed signal\n" + _format(m, e)
+        ok = _run_async(send_telegram(msg))
+        out[m["key"]] = {"sent": ok, "event": {**e, "ist": datetime.fromtimestamp(
+            e["ts"], tz=timezone.utc).astimezone(IST).strftime("%Y-%m-%d %H:%M")}}
+    return out

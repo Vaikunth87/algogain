@@ -37,7 +37,7 @@ celery_app.conf.update(
         },
         "live-signal-check": {
             "task": "signals.check_live",
-            "schedule": 180.0,  # every 3 min — catches 30m bar closes promptly
+            "schedule": 60.0,  # every 60s — fires within a minute of the bar close
         },
     },
 )

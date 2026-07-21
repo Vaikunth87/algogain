@@ -38,6 +38,37 @@ def _run_async(coro):
         loop.close()
 
 
+async def _record_paper_trade(monitor: dict, event: dict) -> None:
+    """Record the signal as a paper fill so it appears on the Paper Trading
+    page as a real position/PnL — 'do the same trade', not just alert."""
+    from decimal import Decimal
+    from sqlalchemy import select
+    from app.core.database import async_session
+    from app.models.strategy import Strategy
+    from app.models.trade import Trade
+
+    async with async_session() as db:
+        res = await db.execute(
+            select(Strategy).where(Strategy.strategy_type == monitor["evaluator"]).limit(1)
+        )
+        strat = res.scalar_one_or_none()
+        if strat is None:
+            return  # no matching strategy row to attribute the paper trade to
+        qty = float((strat.config or {}).get("order_amount", 0.005)) or 0.005
+        db.add(Trade(
+            strategy_id=strat.id,
+            exchange="delta_exchange",
+            trading_pair=monitor["pair"],
+            side=event["side"],
+            price=Decimal(str(round(event["price"], 8))),
+            quantity=Decimal(str(qty)),
+            order_id=f"LIVE-{monitor['key']}-{event['ts']}-{event['kind']}",
+            is_paper=True,
+            executed_at=datetime.fromtimestamp(event["ts"], tz=timezone.utc),
+        ))
+        await db.commit()
+
+
 def _format(monitor: dict, event: dict) -> str:
     t = datetime.fromtimestamp(event["ts"], tz=timezone.utc).astimezone(IST).strftime(
         "%Y-%m-%d %H:%M IST")
@@ -83,6 +114,11 @@ def check_live_signals():
             last_ts = int(last_raw)
             new = [e for e in events if e["ts"] > last_ts]
             for e in new:
+                # do the same trade (paper) + alert, at the bar close
+                try:
+                    _run_async(_record_paper_trade(m, e))
+                except Exception as tex:
+                    logger.error(f"paper trade record failed for {m['key']}: {tex}")
                 _run_async(send_telegram(_format(m, e)))
             if events:
                 r.set(key, max(max(e["ts"] for e in events), last_ts))

@@ -24,10 +24,14 @@ IST = timezone(timedelta(hours=5, minutes=30))
 
 # Strategies monitored for live alerts. Extend as more go live.
 MONITORS = [
-    {"key": "trend_v2", "evaluator": "trend_v2", "pair": "BTCUSD", "tf": "30m",
-     "label": "BTC 30m Trend-v2", "symbol": "BTCUSD.P"},
+    {"key": "trend_v2_30m", "evaluator": "trend_v2", "pair": "BTCUSD", "tf": "30m",
+     "label": "BTC 30m Trend-v2", "symbol": "BTCUSD.P",
+     "strategy_name": "BTC 30m Trend-v2 - TV"},
+    {"key": "trend_v2_1m", "evaluator": "trend_v2", "pair": "BTCUSD", "tf": "1m",
+     "label": "BTC 1m Trend-v2", "symbol": "BTCUSD.P",
+     "strategy_name": "BTC 1m Trend-v2 - TV"},
 ]
-_WINDOW_BARS = 800  # ~16 days of 30m bars: enough warmup + open-position context
+_WINDOW_BARS = 800  # enough warmup + open-position context for either timeframe
 
 
 def _run_async(coro):
@@ -48,9 +52,15 @@ async def _record_paper_trade(monitor: dict, event: dict) -> None:
     from app.models.trade import Trade
 
     async with async_session() as db:
-        res = await db.execute(
-            select(Strategy).where(Strategy.strategy_type == monitor["evaluator"]).limit(1)
-        )
+        # attribute to the monitor's named strategy so 30m and 1m paper accounts
+        # stay separate; skip (alert-only) if that strategy doesn't exist yet.
+        name = monitor.get("strategy_name")
+        if name:
+            res = await db.execute(select(Strategy).where(Strategy.name == name).limit(1))
+        else:
+            res = await db.execute(
+                select(Strategy).where(Strategy.strategy_type == monitor["evaluator"]).limit(1)
+            )
         strat = res.scalar_one_or_none()
         if strat is None:
             return  # no matching strategy row to attribute the paper trade to

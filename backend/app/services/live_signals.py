@@ -24,7 +24,8 @@ def _wilder_rma(values: list[float], length: int) -> list[float | None]:
 
 def evaluate_trendv2(candles: list[dict], rsi_p: int = 21, rsi_ob: float = 70,
                      bb_len: int = 10, bb_mult: float = 2.0, atr_len: int = 10,
-                     risk: float = 3.0, reward: float = 4.0) -> list[dict]:
+                     risk: float = 3.0, reward: float = 4.0,
+                     return_state: bool = False):
     """Return the strategy's trade events over `candles` (ascending by time).
 
     Each event: {"ts": <exec bar epoch>, "kind": "entry"|"exit",
@@ -33,10 +34,17 @@ def evaluate_trendv2(candles: list[dict], rsi_p: int = 21, rsi_ob: float = 70,
     next bar open. Stop = entry - ATR*risk, target = entry + ATR*reward, both
     recomputed each bar off the fixed entry and current ATR (trailing). Exit
     intrabar: stop if low<=SL, target if high>=TP (stop wins if both).
+
+    With return_state=True, also returns the end-of-history state
+    {"pending", "in_trade", "entry_px", "sl", "tp"} so a caller can act on the
+    FORMING bar in real time (fill a pending entry at its open; exit the moment
+    its high/low touches the bracket) instead of waiting for the bar to close.
     """
     n = len(candles)
     if n < max(rsi_p, bb_len, atr_len) + 2:
-        return []
+        empty_state = {"pending": False, "in_trade": False,
+                       "entry_px": None, "sl": None, "tp": None}
+        return ([], empty_state) if return_state else []
     o = [c["open"] for c in candles]
     h = [c["high"] for c in candles]
     lo = [c["low"] for c in candles]
@@ -102,6 +110,10 @@ def evaluate_trendv2(candles: list[dict], rsi_p: int = 21, rsi_ob: float = 70,
             if rsi[i] > rsi_ob and cl[i] > upper[i]:
                 pending = True
 
+    if return_state:
+        state = {"pending": pending, "in_trade": in_trade,
+                 "entry_px": entry_px, "sl": sl, "tp": tp}
+        return events, state
     return events
 
 

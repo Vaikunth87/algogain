@@ -91,15 +91,43 @@ def _format(monitor: dict, event: dict) -> str:
 
 
 def _events_for(monitor: dict) -> list[dict]:
-    """Fetch live candles, drop the forming bar, return the strategy's events."""
+    """Fetch live candles and return the strategy's events, in real time.
+
+    Closed bars are evaluated with the proven strategy math. The FORMING bar is
+    then checked against the end-of-history state so fills happen when
+    TradingView fills them, not a bar later:
+      - a pending entry fills at the forming bar's open;
+      - an open position exits the moment the forming bar's high/low touches
+        the stop or target (fill at the level, like TV's stop/limit orders).
+    Duplicate suppression is by event timestamp: when the forming bar later
+    closes, the evaluator re-derives the same event with the same ts, which the
+    caller's ts > last_ts filter drops.
+    """
     tf_sec = TIMEFRAME_SECONDS.get(monitor["tf"], 1800)
     now = int(datetime.now(timezone.utc).timestamp())
     start = now - tf_sec * _WINDOW_BARS
     candles = _run_async(fetch_candles_from_delta(monitor["pair"], monitor["tf"], start, now))
     candles = sorted(candles, key=lambda c: c["time"])
-    # only fully-closed bars (a bar opened at T closes at T+tf_sec)
-    candles = [c for c in candles if c["time"] + tf_sec <= now]
-    return EVALUATORS[monitor["evaluator"]](candles)
+    closed = [c for c in candles if c["time"] + tf_sec <= now]
+    forming = candles[-1] if candles and candles[-1]["time"] + tf_sec > now else None
+
+    events, state = EVALUATORS[monitor["evaluator"]](closed, return_state=True)
+
+    if forming is not None:
+        if state["pending"]:
+            # entry fills at the forming bar's open — alert now, not at bar close
+            events.append({"ts": forming["time"], "kind": "entry",
+                           "side": "buy", "price": forming["open"]})
+        elif state["in_trade"] and state["sl"] is not None:
+            exit_px = None
+            if forming["low"] <= state["sl"]:
+                exit_px = state["sl"]      # stop wins when both touched
+            elif forming["high"] >= state["tp"]:
+                exit_px = state["tp"]
+            if exit_px is not None:
+                events.append({"ts": forming["time"], "kind": "exit",
+                               "side": "sell", "price": exit_px})
+    return events
 
 
 @celery_app.task(name="signals.check_live")

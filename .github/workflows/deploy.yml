@@ -6,6 +6,10 @@ on:
 
 jobs:
   deploy:
+    # primary repo only (Vaikunth87/algogain is a passive mirror), and only
+    # when master was updated by an approved-merge author — a direct push by
+    # anyone else lands in git but never reaches production
+    if: github.repository == 'algogainatp/algogain' && contains(fromJSON('["algogainatp","Vaikunth87"]'), github.actor)
     runs-on: ubuntu-latest
 
     steps:
@@ -28,7 +32,6 @@ jobs:
             --exclude='__pycache__' \
             --exclude='node_modules' \
             --exclude='graphify-out' \
-            --exclude='website' \
             --exclude='celerybeat-schedule' \
             --exclude='scripts/user_strategies' \
             --exclude='.claude' \

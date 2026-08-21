@@ -35,9 +35,16 @@ celery_app.conf.update(
             "task": "ingest.daily_sync",
             "schedule": crontab(hour=2, minute=30),  # 02:30 UTC = 08:00 IST
         },
+        "daily-summary": {
+            "task": "signals.daily_summary",
+            "schedule": crontab(hour=13, minute=0),  # 13:00 UTC = 18:30 IST
+        },
         "live-signal-check": {
             "task": "signals.check_live",
-            "schedule": 30.0,  # every 30s — timely for 1m bar closes
+            "schedule": 1.0,  # detection lag is live slippage; a Redis
+            # single-flight lock in the task drops overlapping ticks, and
+            # expires keeps a busy worker from draining a stale backlog
+            "options": {"expires": 3.0},
         },
     },
 )

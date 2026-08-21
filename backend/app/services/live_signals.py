@@ -43,7 +43,8 @@ def evaluate_trendv2(candles: list[dict], rsi_p: int = 21, rsi_ob: float = 70,
     n = len(candles)
     if n < max(rsi_p, bb_len, atr_len) + 2:
         empty_state = {"pending": False, "in_trade": False,
-                       "entry_px": None, "sl": None, "tp": None}
+                       "entry_px": None, "sl": None, "tp": None,
+                       "atr": None, "risk": risk, "reward": reward}
         return ([], empty_state) if return_state else []
     o = [c["open"] for c in candles]
     h = [c["high"] for c in candles]
@@ -111,8 +112,11 @@ def evaluate_trendv2(candles: list[dict], rsi_p: int = 21, rsi_ob: float = 70,
                 pending = True
 
     if return_state:
+        # atr[-1] lets a caller derive the bracket for an entry that fills on
+        # the NEXT (forming) bar: sl = fill - atr*risk, tp = fill + atr*reward
         state = {"pending": pending, "in_trade": in_trade,
-                 "entry_px": entry_px, "sl": sl, "tp": tp}
+                 "entry_px": entry_px, "sl": sl, "tp": tp,
+                 "atr": atr[-1], "risk": risk, "reward": reward}
         return events, state
     return events
 

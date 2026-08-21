@@ -5,6 +5,7 @@ import { useAuthStore } from './store/authStore'
 import AppLayout from './components/layout/AppLayout'
 import Login from './pages/Login'
 import Register from './pages/Register'
+import MagicLink from './pages/MagicLink'
 import Dashboard from './pages/Dashboard'
 import ExchangeAccounts from './pages/ExchangeAccounts'
 import StrategyBuilder from './pages/StrategyBuilder'
@@ -51,6 +52,7 @@ export default function App() {
     <Routes>
       <Route path="/login" element={<Login />} />
       <Route path="/register" element={<Register />} />
+      <Route path="/auth/magic" element={<MagicLink />} />
       <Route
         path="/"
         element={

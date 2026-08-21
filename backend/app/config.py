@@ -40,6 +40,25 @@ class Settings(BaseSettings):
     # Shared secret in the TradingView webhook URL path so the endpoint can't
     # be spammed by anyone who guesses the route.
     TRADINGVIEW_WEBHOOK_SECRET: str = ""
+    # when False the TV webhook only relays to Telegram; the polling
+    # monitor is the sole executor (app-only test mode)
+    TV_WEBHOOK_EXECUTION: bool = True
+
+    # Signup policy: password registration is closed; accounts are created on
+    # first OAuth login. A provider appears on the login page only when its
+    # credentials below are configured.
+    OPEN_SIGNUP: bool = False
+    GOOGLE_OAUTH_CLIENT_ID: str = ""
+    # SMTP for magic-link sign-in emails (Gmail: use an app password)
+    SMTP_HOST: str = "smtp.gmail.com"
+    SMTP_PORT: int = 587
+    SMTP_USER: str = ""
+    SMTP_PASSWORD: str = ""
+    SMTP_FROM: str = ""
+    APP_BASE_URL: str = "https://app.algogains.ai"
+    FACEBOOK_APP_ID: str = ""
+    FACEBOOK_APP_SECRET: str = ""
+    APPLE_CLIENT_ID: str = ""
 
     @property
     def cors_origins_list(self) -> list[str]:

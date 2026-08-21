@@ -42,3 +42,4 @@ scripts/user_strategies/*/
 
 # Alembic
 alembic/versions/*.pyc
+.gstack/

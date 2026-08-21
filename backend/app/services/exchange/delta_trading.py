@@ -137,8 +137,17 @@ class DeltaTradingClient:
         size: float,
         order_type: str = "market_order",
         limit_price: float | None = None,
+        reduce_only: bool = False,
+        bracket_stop_loss: float | None = None,
+        bracket_take_profit: float | None = None,
     ) -> dict:
-        """Place an order on Delta Exchange."""
+        """Place an order on Delta Exchange.
+
+        bracket_stop_loss / bracket_take_profit attach exchange-side
+        market-triggered SL/TP orders to the resulting position; Delta manages
+        their lifecycle (they close the whole position and auto-cancel when
+        the position is gone).
+        """
         body_dict = {
             "product_id": product_id,
             "side": side,
@@ -147,6 +156,14 @@ class DeltaTradingClient:
         }
         if order_type == "limit_order" and limit_price is not None:
             body_dict["limit_price"] = str(limit_price)
+        if reduce_only:
+            body_dict["reduce_only"] = True
+        if bracket_stop_loss is not None:
+            body_dict["bracket_stop_loss_price"] = str(bracket_stop_loss)
+        if bracket_take_profit is not None:
+            body_dict["bracket_take_profit_price"] = str(bracket_take_profit)
+        if bracket_stop_loss is not None or bracket_take_profit is not None:
+            body_dict["bracket_stop_trigger_method"] = "last_traded_price"
 
         result = await self._request("POST", "/v2/orders", body_dict=body_dict)
         order = result.get("result", {})
@@ -173,6 +190,18 @@ class DeltaTradingClient:
             params["product_id"] = product_id
 
         query_string = "&".join(f"{k}={v}" for k, v in params.items()) if params else ""
+        headers = self._headers("GET", path, query_string=query_string)
+
+        async with httpx.AsyncClient(timeout=15) as client:
+            resp = await client.get(f"{self.base_url}{path}", params=params, headers=headers)
+            resp.raise_for_status()
+            return resp.json().get("result", [])
+
+    async def get_fills(self, product_id: int, page_size: int = 10) -> list[dict]:
+        """Most recent fills for a product, newest first."""
+        path = "/v2/fills"
+        params = {"product_ids": str(product_id), "page_size": str(page_size)}
+        query_string = "&".join(f"{k}={v}" for k, v in params.items())
         headers = self._headers("GET", path, query_string=query_string)
 
         async with httpx.AsyncClient(timeout=15) as client:

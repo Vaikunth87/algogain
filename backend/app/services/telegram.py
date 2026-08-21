@@ -37,6 +37,15 @@ async def send_telegram(text: str, chat_id: str | None = None) -> bool:
                 "parse_mode": "HTML",
                 "disable_web_page_preview": True,
             })
+        if resp.status_code == 400 and "can't parse entities" in resp.text:
+            # malformed HTML in the message (e.g. exception text with <angle
+            # brackets>) — never drop an alert over formatting: resend plain
+            async with httpx.AsyncClient(timeout=10) as client:
+                resp = await client.post(url, json={
+                    "chat_id": chat,
+                    "text": text,
+                    "disable_web_page_preview": True,
+                })
         if resp.status_code != 200:
             logger.warning(f"Telegram send failed {resp.status_code}: {resp.text[:200]}")
             return False

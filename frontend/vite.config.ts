@@ -12,6 +12,7 @@ export default defineConfig({
   server: {
     port: 3000,
     host: true,
+    allowedHosts: ['.algogains.ai'],
     proxy: {
       '/api': {
         target: 'http://backend:8000',

@@ -7,7 +7,9 @@
 - POST /webhooks/telegram/test: admin-only, sends a test message so config can
   be verified from the app.
 """
+import html
 import json
+import logging
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 
@@ -15,6 +17,9 @@ from app.config import get_settings
 from app.core.dependencies import get_admin_user
 from app.models.user import User
 from app.services.telegram import send_telegram, is_configured
+from app.tasks.signals import execute_tv_webhook
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter()
 settings = get_settings()
@@ -29,6 +34,17 @@ async def tradingview_alert(secret: str, request: Request):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Invalid webhook secret")
 
     raw = (await request.body()).decode("utf-8", errors="replace").strip()
+
+    # execute FIRST — every millisecond before the order is slippage;
+    # the Telegram relay can wait
+    exec_line = None
+    try:
+        if settings.TV_WEBHOOK_EXECUTION:
+            exec_line = await execute_tv_webhook(raw)
+    except Exception as ex:
+        logger.error(f"webhook execution failed: {ex}")
+        exec_line = f"🚨 WEBHOOK ORDER FAILED: {html.escape(str(ex)[:300])}"
+
     # TradingView alerts can be plain text or JSON; render either.
     text = raw
     try:
@@ -38,8 +54,12 @@ async def tradingview_alert(secret: str, request: Request):
     except Exception:
         pass
 
-    delivered = await send_telegram(f"📈 <b>TradingView alert</b>\n{text}")
-    return {"relayed": delivered, "configured": is_configured()}
+    msg = f"📈 <b>TradingView alert</b>\n{text}"
+    if exec_line:
+        msg += f"\n{exec_line}"
+    delivered = await send_telegram(msg)
+    return {"relayed": delivered, "executed": exec_line is not None,
+            "configured": is_configured()}
 
 
 @router.post("/telegram/test")

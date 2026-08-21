@@ -14,6 +14,7 @@ interface AuthState {
   isAuthenticated: boolean
   isLoading: boolean
   login: (email: string, password: string) => Promise<void>
+  oauthLogin: (provider: 'google' | 'facebook' | 'apple', body: Record<string, string>) => Promise<void>
   register: (email: string, password: string, displayName?: string) => Promise<void>
   logout: () => void
   fetchUser: () => Promise<void>
@@ -30,6 +31,15 @@ export const useAuthStore = create<AuthState>((set) => ({
     localStorage.setItem('refresh_token', data.refresh_token)
     set({ isAuthenticated: true })
     // Fetch user profile
+    const { data: user } = await api.get('/auth/me')
+    set({ user })
+  },
+
+  oauthLogin: async (provider, body) => {
+    const { data } = await api.post(`/auth/oauth/${provider}`, body)
+    localStorage.setItem('access_token', data.access_token)
+    localStorage.setItem('refresh_token', data.refresh_token)
+    set({ isAuthenticated: true })
     const { data: user } = await api.get('/auth/me')
     set({ user })
   },

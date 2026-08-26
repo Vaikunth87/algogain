@@ -15,6 +15,20 @@ jobs:
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+
+      - name: Detect whether app code changed
+        id: changes
+        run: |
+          CHANGED=$(git diff --name-only HEAD~1 HEAD 2>/dev/null || echo unknown)
+          echo "changed files:"; echo "$CHANGED"
+          if [ -n "$CHANGED" ] && [ "$CHANGED" != "unknown" ] && ! echo "$CHANGED" | grep -qv '^website/'; then
+            echo "app=false" >> "$GITHUB_OUTPUT"
+            echo "website-only change: files will sync, services will NOT restart"
+          else
+            echo "app=true" >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Set up SSH
         run: |
@@ -39,6 +53,7 @@ jobs:
             ./ prashanthvijayakumar@34.56.134.92:/home/prashanthvijayakumar/algogain/
 
       - name: Restart services
+        if: steps.changes.outputs.app == 'true'
         run: |
           ssh -i ~/.ssh/deploy_key -o StrictHostKeyChecking=no \
             prashanthvijayakumar@34.56.134.92 "

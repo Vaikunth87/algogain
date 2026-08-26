@@ -95,6 +95,7 @@ services:
     command: npm run dev -- --host 0.0.0.0
 
   hummingbot:
+    profiles: ["hb"]  # opt-in: start with --profile hb; unused by live trading
     build:
       context: ./hummingbot
       dockerfile: Dockerfile
